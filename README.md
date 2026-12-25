@@ -58,8 +58,8 @@ Both apps start in **English** by default and include a 1-click **EN / PL** lang
 3. Run `WolfLoader.exe` or `WolfStudio.exe` - no Python installation required.
 
 **VirusTotal Scans (v1.0.0 - 0 detections):**
-- **WolfStudio.exe (`0 / 70`):** [VirusTotal Report](https://www.virustotal.com/gui/file/7c28ab292336bc65912b374326cb566ee6d186a981b049850c9a4318e6f28d09)
-- **WolfLoader.exe (`0 / 70`):** [VirusTotal Report](https://www.virustotal.com/gui/file/cfb64503394a27145d341d943fb9a1da91add61f63bcd259145c4e348a96597d)
+- **WolfStudio.exe (`0 / 70`):** [VirusTotal EXE Report](https://www.virustotal.com/gui/file/7c28ab292336bc65912b374326cb566ee6d186a981b049850c9a4318e6f28d09) · **Release ZIP (`0 / 66`):** [VirusTotal ZIP Report](https://www.virustotal.com/gui/file/9c3647e97cddb073881370ac7efd0e3be75a0a0d6d868848d5a35364dceab434)
+- **WolfLoader.exe (`0 / 69`):** [VirusTotal EXE Report](https://www.virustotal.com/gui/file/cfb64503394a27145d341d943fb9a1da91add61f63bcd259145c4e348a96597d) · **Release ZIP (`0 / 66`):** [VirusTotal ZIP Report](https://www.virustotal.com/gui/file/7c0834275933a047adb3590f796090f4cbdfda6492fc35439335767144ccdd81)
 
 ### Option 2: Build From Source (For Transparency / Advanced Users)
 If you prefer to inspect the code and compile the executables yourself:
