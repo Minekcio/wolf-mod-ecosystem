@@ -1,0 +1,43 @@
+# Python / Build environments
+.venv*/
+venv/
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+!Loader/tools/*.pyd
+!Loader/tools/**/*.pyd
+*.egg-info/
+
+# PyInstaller / Nuitka outputs
+build/
+dist/
+*.build/
+*.dist/
+*.onefile-build/
+*.spec
+nuitka-crash-report.xml
+WolfLoader.exe
+WolfStudio.exe
+
+# User runtime data & private configs (NEVER commit)
+Library/
+CacheCovers/
+.wml_user_backup/
+wml_config.json
+user_prefs.json
+*.wolfmod
+*.log
+
+# External / proprietary binaries (NEVER commit)
+oo2core_9_win64.dll
+ffmpeg.exe
+ffprobe.exe
+ffplay.exe
+vgmstream-cli.exe
+
+# Local author-only scripts & OS clutter
+dev_update_hashes.py
+.DS_Store
+Thumbs.db
+desktop.ini
