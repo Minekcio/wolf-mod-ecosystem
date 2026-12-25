@@ -11,8 +11,8 @@
 
 <p align="center">
   <a href="https://github.com/Minekcio/wolf-mod-ecosystem/releases"><img src="https://img.shields.io/badge/Releases-Download%20EXE-E59A3C?style=for-the-badge" alt="Download Releases" /></a>
-  <a href="PASTE_WMS_NEXUS_URL"><img src="https://img.shields.io/badge/NexusMods-Wolf%20Mod%20Studio-DA8E35?style=for-the-badge" alt="WMS on NexusMods" /></a>
-  <a href="PASTE_WML_NEXUS_URL"><img src="https://img.shields.io/badge/NexusMods-Wolf%20Mod%20Loader-8E5B32?style=for-the-badge" alt="WML on NexusMods" /></a>
+  <a href="https://www.nexusmods.com/drunkengoddessreflux/mods/141"><img src="https://img.shields.io/badge/NexusMods-Wolf%20Mod%20Studio-DA8E35?style=for-the-badge" alt="WMS on NexusMods" /></a>
+  <a href="https://www.nexusmods.com/drunkengoddessreflux/mods/142"><img src="https://img.shields.io/badge/NexusMods-Wolf%20Mod%20Loader-8E5B32?style=for-the-badge" alt="WML on NexusMods" /></a>
 </p>
 
 ---
