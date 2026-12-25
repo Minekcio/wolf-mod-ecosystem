@@ -32,11 +32,21 @@ Both apps start in **English** by default and include a 1-click **EN / PL** lang
 
 ## Screenshots
 
-> *Add your screenshots in `docs/screenshots/` and link them below:*
-> - `docs/screenshots/wms_overview.png` — Wolf Mod Studio workspace & A/B comparator
-> - `docs/screenshots/wms_audioswap.png` — AudioSwap stacked A/B player & `% Match Score`
-> - `docs/screenshots/wml_library.png` — Wolf Mod Loader library, load order & profiles
-> - `docs/screenshots/wml_environment.png` — Guided UE4SS setup & 1-click Vanilla restore
+### Wolf Mod Studio (WMS) - Extractor, 2D Gallery & AudioSwap A/B
+
+| Game Asset Extractor | 2D Texture Gallery (PNG) |
+|---|---|
+| ![Wolf Mod Studio Extractor](docs/screenshots/wms_overview.png) | ![Wolf Mod Studio 2D Gallery](docs/screenshots/wms_gallery.png) |
+
+**AudioSwap A/B Voice Comparison (`% Match Score` - Timing & Intonation):**
+
+![Wolf Mod Studio AudioSwap A/B](docs/screenshots/wms_audioswap.png)
+
+### Wolf Mod Loader (WML) - Library & Guided UE4SS Environment
+
+| Mod Library & Profiles | Guided UE4SS Setup & Runtime Rules |
+|---|---|
+| ![Wolf Mod Loader Library](docs/screenshots/wml_library.png) | ![Wolf Mod Loader Environment](docs/screenshots/wml_environment.png) |
 
 ---
 
@@ -45,9 +55,9 @@ Both apps start in **English** by default and include a 1-click **EN / PL** lang
 ### Option 1: Ready-to-Run `.EXE` (Recommended for Most Users)
 1. Download the latest pre-built `.zip` archives from **[GitHub Releases](https://github.com/Minekcio/wolf-mod-ecosystem/releases)** or **NexusMods**.
 2. Extract to any folder outside `Program Files` and outside the game directory.
-3. Run `WolfLoader.exe` or `WolfStudio.exe` — no Python installation required.
+3. Run `WolfLoader.exe` or `WolfStudio.exe` - no Python installation required.
 
-**VirusTotal Scans (v1.0.0 — 0 detections):**
+**VirusTotal Scans (v1.0.0 - 0 detections):**
 - **WolfStudio.exe (`0 / 70`):** [VirusTotal Report](https://www.virustotal.com/gui/file/7c28ab292336bc65912b374326cb566ee6d186a981b049850c9a4318e6f28d09)
 - **WolfLoader.exe (`0 / 70`):** [VirusTotal Report](https://www.virustotal.com/gui/file/cfb64503394a27145d341d943fb9a1da91add61f63bcd259145c4e348a96597d)
 
@@ -64,7 +74,7 @@ If you prefer to inspect the code and compile the executables yourself:
 ## External Requirements
 
 - **Windows 10 / 11 (64-bit)** with Microsoft Edge WebView2 Runtime (pre-installed on Windows 10/11).
-- **UE4SS (`experimental-latest`, NOT `zDEV`)** — Required by WML for live 2D, MP4 & dialogue overrides. Use WML's built-in 3-step installer (`1. Download UE4SS (GitHub)` → `2. Install from Downloads` → `Fix mods.txt`).
+- **UE4SS (`experimental-latest`, NOT `zDEV`)** - Required by WML for live 2D, MP4 & dialogue overrides. Use WML's built-in 3-step installer (`1. Download UE4SS (GitHub)` -> `2. Install from Downloads` -> `Fix mods.txt`).
 - **FFmpeg (separate download)** - Required by WMS (video/audio features) and by WML only when deploying `.wolfmod` packs containing custom audio. **One single copy works for both WMS and WML** (shared automatically):
   - **Recommended (works on every Windows PC):** Download `ffmpeg-release-essentials.zip` from **[gyan.dev/ffmpeg/builds](https://www.gyan.dev/ffmpeg/builds/)**, extract `bin\ffmpeg.exe`, and place it next to `WolfStudio.exe` / `WolfLoader.exe` (or inside `Data\`). Restart the app.
   - **Optional (Windows 11 / WinGet):** Run `winget install Gyan.FFmpeg` in Terminal and restart the app.
