@@ -13,6 +13,8 @@ const page = {
   offset: z.number().int().nonnegative().default(0)
 };
 const metadata = {
+  author: z.string().trim().min(1).max(100).default('Wolf MCP'),
+  gameEdition: z.enum(['full', 'demo', 'both']).default('full'),
   slug: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,47}$/),
   name: z.string().trim().min(1).max(100),
   version: z.string().regex(/^\d{1,5}\.\d{1,5}\.\d{1,5}$/).default('1.0.0'),

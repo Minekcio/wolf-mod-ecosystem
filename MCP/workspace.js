@@ -199,7 +199,7 @@ export class Workspace {
       .map(entry => entry.name);
   }
 
-  pack({ slug, name, version, ids }, toLibrary = false, rendered = null) {
+  pack({ slug, name, version, ids, author = 'Wolf MCP', gameEdition = 'full' }, toLibrary = false, rendered = null) {
     const destination = toLibrary ? this.library : this.root;
     if (!destination) throw Error('No Loader library configured');
     const filename = slug + '-' + version + '.wolfmod';
@@ -228,7 +228,11 @@ export class Workspace {
       textures.push({ file, targetPattern: target });
       entries['textures/' + file] = data;
     }
-    const manifest = { id: slug, name, version, textures, audio: [], movies: [], texts: [], paks: [] };
+    const manifest = {
+      formatVersion: '1.0', id: slug, name, version, author, gameEdition,
+      description: '', createdAt: new Date().toISOString(), hasCover: false,
+      textures, audio: [], movies: [], texts: [], paks: []
+    };
     entries['wolfmod.json'] = strToU8(JSON.stringify(manifest, null, 2));
     const archive = zipSync(entries, { level: 0 });
     const output = path.join(destination, filename);

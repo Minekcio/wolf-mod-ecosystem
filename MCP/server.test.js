@@ -50,7 +50,11 @@ test('stdio search, preview, export and library import', async t => {
   await reject();
   const zip = unzipSync(fs.readFileSync(path.join(root, filename)));
   assert.deepEqual(Buffer.from(zip['textures/Icon.png']), fs.readFileSync(edited));
-  assert.equal(JSON.parse(strFromU8(zip['wolfmod.json'])).textures[0].targetPattern, 'Icon');
+  const manifest = JSON.parse(strFromU8(zip['wolfmod.json']));
+  assert.equal(manifest.textures[0].targetPattern, 'Icon');
+  // Loader's detail panel and library search call these without null guards.
+  assert.equal(manifest.gameEdition.toUpperCase(), 'FULL');
+  assert.equal(manifest.author.toLowerCase(), 'wolf mcp');
   assert.ok(zip['runtime_rules.json']);
   assert.equal((await call('import_texture_mod', args)).isError, true);
   assert.equal((await read('list_mods')).total, 0);
@@ -108,9 +112,13 @@ test('browse, selective recolor, direct export and Studio save', async t => {
   const { token, rows } = await read('preview_recolor', args);
   assert.deepEqual(rows[0].perRule, [2, 1]);
   assert.equal(fs.existsSync(ready), false);
-  const { filename } = await read('export_recolor', { token, name: 'Icon', slug: 'icon' });
+  const { filename } = await read('export_recolor', { token, name: 'Icon', slug: 'icon', author: 'Tester', gameEdition: 'demo' });
   const archive = path.join(root, filename);
-  const png = Buffer.from(unzipSync(fs.readFileSync(archive))['textures/Icon.png']);
+  const exported = unzipSync(fs.readFileSync(archive));
+  const metadata = JSON.parse(strFromU8(exported['wolfmod.json']));
+  assert.equal(metadata.gameEdition.toUpperCase(), 'DEMO');
+  assert.equal(metadata.author.toLowerCase(), 'tester');
+  const png = Buffer.from(exported['textures/Icon.png']);
   assert.deepEqual([...PNG.sync.read(png).data],
     [0,0,255,255, 0,0,128,120, 255,0,0,0, 255,255,0,255, 255,0,0,255]);
   const saved = await read('save_recolor', { token });
