@@ -56,6 +56,7 @@ Both apps start in **English** by default and include a 1-click **EN / PL** lang
 1. Download the latest pre-built `.zip` archives from **[GitHub Releases](https://github.com/Minekcio/wolf-mod-ecosystem/releases)** or **NexusMods**.
 2. Extract to any folder outside `Program Files` and outside the game directory.
 3. Run `WolfLoader.exe` or `WolfStudio.exe` - no Python installation required.
+   - *First launch note: Windows SmartScreen may show an "Unknown publisher" prompt because this is an indie open-source build without a paid code-signing certificate. Click **More info → Run anyway**.*
 
 **VirusTotal Scans (v1.0.1 - 0 detections):**
 - **WolfStudio.exe (`0 / 69`):** [VirusTotal EXE Report](https://www.virustotal.com/gui/file/14f3ea87aaaee1e24b47f694bf2c74ac3e46ba7c09b60ff6cdfa7394fb0d997c) · **Release ZIP (`0 / 68`):** [VirusTotal ZIP Report](https://www.virustotal.com/gui/file/c019e2352a351e4602841d0cc3a333cc10c97c63982109286738d88f8148311d)
@@ -77,7 +78,7 @@ Build from a Git checkout or extract the complete GitHub source ZIP before runni
 
 In the desktop Loader, choose **Import** or drag in a `.wolfmod` or `.zip`. WML supports:
 - Native `.wolfmod` packages (or `.zip` archives containing a root `wolfmod.json`, a package inside a wrapper directory, or 1–100 bundled `.wolfmod` files).
-- **Third-party mod `.zip` archives** (for example NexusMods downloads containing `.pak`/`.utoc`/`.ucas` files in `~mods`, loose `.mp4` clips, 2D `.png` textures, `.wav`/`.ogg`/`.mp3` audio, or `.locres` files) — WML automatically generates a `wolfmod.json` manifest, converts them into portable `.wolfmod` packages inside your library, tracks them in profiles/conflicts, and removes them cleanly on 1-click **Restore Vanilla**.
+- **Third-party mod `.zip` archives** (for example NexusMods downloads containing `.pak`/`.utoc`/`.ucas` files in `~mods`, loose `.mp4` clips, 2D `.png` textures, `.wav`/`.ogg`/`.mp3` audio, or `.locres` files): WML automatically generates a `wolfmod.json` manifest, converts them into portable `.wolfmod` packages inside your library, tracks them in profiles/conflicts, and removes them cleanly on 1-click **Restore Vanilla**.
 
 Import replaces packages with matching filenames only after full validation (including zip-slip and reserved-archive checks). The archive limits are 50,000 files, 8 GiB uncompressed per archive and 8 MiB per manifest.
 
