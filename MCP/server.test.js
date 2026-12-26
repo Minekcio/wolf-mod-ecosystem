@@ -79,3 +79,57 @@ test('real Studio workspace (read only)', { skip: !process.env.WOLF_TEST_PROJECT
     }
   }
 });
+
+test('browse, selective recolor, direct export and Studio save', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wolf-color-'));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  const originals = path.join(root, '05_Referencje/Tekstury_2D/UI');
+  const ready = path.join(root, '08_Gotowe_Tekstury_2D');
+  fs.mkdirSync(originals, { recursive: true });
+  const pixels = new PNG({ width: 5, height: 1 });
+  pixels.data.set([255,0,0,255, 128,0,0,120, 255,0,0,0, 0,255,0,255, 255,0,0,255]);
+  const bytes = PNG.sync.write(pixels);
+  const source = path.join(originals, 'Icon.png');
+  fs.writeFileSync(source, bytes);
+  const client = await connect(t, root);
+  const call = (name, args) => client.callTool({ name, arguments: args });
+  const read = async (name, args) => {
+    const result = await call(name, args);
+    assert.ok(!result.isError, result.content[0].text);
+    return JSON.parse(result.content[0].text);
+  };
+  const { items } = await read('browse_textures', { query: 'icon' });
+  assert.ok(items[0].palette.includes('#ff0000'));
+  const ids = [items[0].id];
+  const args = { ids, rules: [
+    { from: '#ff0000', to: '#0000ff', mode: 'hue', region: [0, 0, 0.8, 1] },
+    { from: '#00ff00', to: '#ffff00', tolerance: 0 }
+  ] };
+  const { token, rows } = await read('preview_recolor', args);
+  assert.deepEqual(rows[0].perRule, [2, 1]);
+  assert.equal(fs.existsSync(ready), false);
+  const { filename } = await read('export_recolor', { token, name: 'Icon', slug: 'icon' });
+  const archive = path.join(root, filename);
+  const png = Buffer.from(unzipSync(fs.readFileSync(archive))['textures/Icon.png']);
+  assert.deepEqual([...PNG.sync.read(png).data],
+    [0,0,255,255, 0,0,128,120, 255,0,0,0, 255,255,0,255, 255,0,0,255]);
+  const saved = await read('save_recolor', { token });
+  assert.equal(saved.ids[0], (await read('search_assets', { kind: 'ready' })).items[0].id);
+  const output = path.join(ready, 'UI/Icon.png');
+  assert.deepEqual(fs.readFileSync(output), png);
+  assert.deepEqual(fs.readFileSync(source), bytes);
+  if (process.env.WOLF_TEST_PYTHON) {
+    const check = fileURLToPath(new URL('./check_loader.py', import.meta.url));
+    execFileSync(process.env.WOLF_TEST_PYTHON, ['-B', check, archive, ready]);
+    t.diagnostic('Studio and Loader agreed on the recolor target');
+  }
+  assert.equal((await call('save_recolor', { token })).isError, true);
+  const next = await read('preview_recolor', args);
+  assert.equal((await call('save_recolor', { token: next.token })).isError, true);
+  assert.deepEqual(fs.readFileSync(output), png);
+  const empty = await read('preview_recolor', { ids, rules: [{ from: '#0000ff', to: '#ffffff' }] });
+  assert.equal(empty.token, null);
+  fs.writeFileSync(source, png);
+  const stale = await call('export_recolor', { token: next.token, name: 'Test', slug: 'stale' });
+  assert.match(stale.content[0].text, /Original changed/);
+});

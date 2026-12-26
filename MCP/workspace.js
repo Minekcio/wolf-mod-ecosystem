@@ -1,4 +1,5 @@
-﻿import fs from 'node:fs';
+﻿import { palette, recolor, sheet } from './colors.js';
+import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { PNG } from 'pngjs';
@@ -35,17 +36,36 @@ function readPNG(file) {
   return { data, image: PNG.sync.read(data) };
 }
 
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+
+function publish(output, bytes) {
+  // Publish only complete files. Loader may rescan the library during a write.
+  const temp = path.join(path.dirname(output), '.wolf-' + randomUUID() + '.tmp');
+  const fd = fs.openSync(temp, 'wx');
+  try {
+    try {
+      fs.writeFileSync(fd, bytes);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.linkSync(temp, output);
+  } finally {
+    fs.unlinkSync(temp);
+  }
+}
+
 export class Workspace {
   constructor(project, library) {
     this.root = fs.realpathSync(project);
     this.library = library && fs.realpathSync(library);
+    this.drafts = new Map();
     this.refresh();
   }
 
   refresh() {
     const index = new Map();
     const add = (kind, name) => {
-      const id = createHash('sha256').update(kind + '/' + name).digest('hex').slice(0, 16);
+      const id = digest(kind + '/' + name).slice(0, 16);
       index.set(id, { id, kind, name });
     };
     for (const [kind, folder] of [['original', original], ['ready', ready]])
@@ -74,29 +94,102 @@ export class Workspace {
     return { ...item, ...readPNG(inside(this.root, dir + '/' + item.name)) };
   }
 
-  preview(ids) {
-    const size = 160;
+  preview(ids, withPalette = false) {
     const cols = Math.min(4, ids.length);
-    const sheet = new PNG({ width: size * cols, height: size * Math.ceil(ids.length / cols) });
-    sheet.data.fill(0);
+    const grid = sheet(cols, Math.ceil(ids.length / cols), 160);
     const cells = ids.map((id, i) => {
       const { image, name } = this.texture(id);
       const { width, height } = image;
-      const scale = Math.min(size / width, size / height, 1);
-      const w = Math.max(1, Math.floor(width * scale));
-      const h = Math.max(1, Math.floor(height * scale));
-      const left = (i % cols) * size + Math.floor((size - w) / 2);
-      const top = Math.floor(i / cols) * size + Math.floor((size - h) / 2);
-      for (let y = 0; y < h; y++) {
-        for (let x = 0; x < w; x++) {
-          const src = 4 * (Math.floor(y / scale) * width + Math.floor(x / scale));
-          const dst = 4 * ((top + y) * sheet.width + left + x);
-          image.data.copy(sheet.data, dst, src, src + 4);
-        }
-      }
-      return { id, name, width, height };
+      grid.draw(image, i);
+      return { id, name, width, height, palette: withPalette ? palette(image) : undefined };
     });
-    return { cells, data: PNG.sync.write(sheet).toString('base64') };
+    return { cells, data: grid.encode() };
+  }
+
+  browse({ query, kind, limit, offset }) {
+    const { items, total } = this.search({ query, kind, limit, offset });
+    if (!items.length) return { total, items };
+    const { cells, data } = this.preview(items.map(item => item.id), true);
+    return { cells: { total, items: cells }, data };
+  }
+
+  draft({ ids, rules }) {
+    const grid = sheet(2, ids.length, ids.length === 1 ? 416 : 192);
+    const files = [];
+    let bytes = 0;
+    const rows = ids.map((id, i) => {
+      if (this.index.get(id)?.kind !== 'original') throw Error('Choose original texture IDs');
+      const { image, name, data } = this.texture(id);
+      grid.draw(image, 2 * i);
+      const stats = recolor(image, rules);
+      grid.draw(image, 2 * i + 1);
+      if (stats.changed) {
+        const png = PNG.sync.write(image);
+        bytes += png.length;
+        if (bytes > 64 * mb) throw Error('Preview exceeds 64 MiB. Use fewer IDs.');
+        files.push({ id, name, png, digest: digest(data) });
+      }
+      return { id, name, ...stats };
+    });
+    const token = files.length ? randomUUID() : null;
+    if (token) {
+      while (this.drafts.size >= 3) this.drafts.delete(this.drafts.keys().next().value);
+      this.drafts.set(token, files);
+    }
+    return { cells: { token, rows }, data: grid.encode() };
+  }
+
+  checkedDraft(token) {
+    const files = this.drafts.get(token);
+    if (!files) throw Error('Unknown or expired preview. Preview the recolor again.');
+    for (const { id, name, digest: expected } of files) {
+      if (this.index.get(id)?.name !== name || digest(this.texture(id).data) !== expected)
+        throw Error('Original changed. Preview again: ' + name);
+    }
+    return files;
+  }
+
+  exportDraft({ token, ...metadata }) {
+    const files = this.checkedDraft(token);
+    const rendered = new Map(files.map(({ id, png }) => [id, png]));
+    return this.pack({ ...metadata, ids: [...rendered.keys()] }, false, rendered);
+  }
+
+  save(token) {
+    const plans = this.checkedDraft(token).map(({ name, png }) => {
+      // Only descend into real directories under the ready tree. Never
+      // create children through a junction pointing at originals or elsewhere.
+      let folder = this.root;
+      const parts = [ready, ...name.split('/')];
+      const filename = parts.pop();
+      for (const part of parts) {
+        folder = path.join(folder, part);
+        if (!fs.existsSync(folder)) fs.mkdirSync(folder);
+        const stat = fs.lstatSync(folder);
+        if (stat.isSymbolicLink() || !stat.isDirectory() || inside(this.root, folder) !== folder)
+          throw Error('Unsafe ready directory');
+      }
+      const output = path.join(folder, filename);
+      if (fs.existsSync(output)) throw Error('Ready file already exists: ' + name);
+      return { output, png, name };
+    });
+    const created = [];
+    try {
+      for (const { output, png } of plans) {
+        publish(output, png);
+        created.push(output);
+      }
+    } catch (error) {
+      for (const output of created) fs.unlinkSync(output);
+      throw error;
+    }
+    this.drafts.delete(token);
+    const ids = plans.map(({ name }) => {
+      const id = digest('ready/' + name).slice(0, 16);
+      this.index.set(id, { id, kind: 'ready', name });
+      return id;
+    });
+    return { ids, saved: ids.length };
   }
 
   list() {
@@ -106,7 +199,7 @@ export class Workspace {
       .map(entry => entry.name);
   }
 
-  pack({ slug, name, version, ids }, toLibrary = false) {
+  pack({ slug, name, version, ids }, toLibrary = false, rendered = null) {
     const destination = toLibrary ? this.library : this.root;
     if (!destination) throw Error('No Loader library configured');
     const filename = slug + '-' + version + '.wolfmod';
@@ -116,7 +209,7 @@ export class Workspace {
     let bytes = 0;
     for (const id of ids) {
       const item = this.index.get(id);
-      if (item?.kind !== 'ready') throw Error('Only ready PNGs can be packaged');
+      if (item?.kind !== (rendered ? 'original' : 'ready')) throw Error('Unexpected texture source');
       const file = path.basename(item.name);
       const target = path.parse(file).name;
       if (!/^[a-zA-Z0-9_]+$/.test(target)) throw Error('Unsupported texture name: ' + file);
@@ -126,7 +219,7 @@ export class Workspace {
       if (seen.has(key) || matches.length !== 1 || matches[0].name !== item.name)
         throw Error('Duplicate, ambiguous or missing original: ' + file);
       seen.add(key);
-      const { image, data } = this.texture(id);
+      const { image, data } = rendered ? { image: PNG.sync.read(rendered.get(id)), data: rendered.get(id) } : this.texture(id);
       const source = this.texture(matches[0].id).image;
       if (source.width !== image.width || source.height !== image.height)
         throw Error('Dimensions differ: ' + file);
@@ -139,19 +232,7 @@ export class Workspace {
     entries['wolfmod.json'] = strToU8(JSON.stringify(manifest, null, 2));
     const archive = zipSync(entries, { level: 0 });
     const output = path.join(destination, filename);
-    // Publish only complete files. Loader may rescan the library during a write.
-    const temp = path.join(destination, '.wolf-' + randomUUID() + '.tmp');
-    const fd = fs.openSync(temp, 'wx');
-    try {
-      try {
-        fs.writeFileSync(fd, archive);
-      } finally {
-        fs.closeSync(fd);
-      }
-      fs.linkSync(temp, output);
-    } finally {
-      fs.unlinkSync(temp);
-    }
+    publish(output, archive);
     return { filename, textures: textures.length, bytes: archive.length, toLibrary };
   }
 }

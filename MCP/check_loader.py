@@ -14,3 +14,14 @@ assert metadata is not None
 manifest = metadata[0]
 assert manifest["id"] == "icon"
 assert manifest["textures"] == [{"file": "Icon.png", "targetPattern": "Icon"}]
+
+if len(sys.argv) > 2:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Studio"))
+    from wolf_studio_core import DesktopApi
+
+    studio = DesktopApi.__new__(DesktopApi)
+    studio.load_user_prefs = lambda: {}
+    scan = studio.scan_ready_textures_for_package(sys.argv[2])
+    assert scan["ok"]
+    assert scan["items"][0]["targetPattern"] == manifest["textures"][0]["targetPattern"]
+    assert scan["items"][0]["relPath"] == "UI/Icon.png"
