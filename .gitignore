@@ -41,3 +41,7 @@ dev_update_hashes.py
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Local application builds
+/Wolf Mod Loader/
+/Wolf Mod Studio/
