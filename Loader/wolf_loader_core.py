@@ -15,6 +15,8 @@ isolated ~mods mounting, Vanilla rollback, and Steam-optional game launching.
 # Output state remains portable beside the loader executable.
 
 import base64
+import errno
+import tempfile
 import ctypes
 import hashlib
 import json
@@ -124,6 +126,17 @@ def _get_downloads_dir() -> Path:
         except Exception:
             pass
     return Path.home() / "Downloads"
+
+
+def _tr(pl_text: str, en_text: str) -> str:
+    """Translate errors from helpers which also run outside the desktop API."""
+    cfg = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "WolfModEcosystem/config.json"
+    try:
+        if json.loads(cfg.read_text("utf-8")).get("lang", "").lower() == "pl":
+            return pl_text
+    except (OSError, ValueError, AttributeError):
+        pass
+    return en_text
 
 
 def get_app_dir() -> Path:
@@ -370,9 +383,11 @@ def _validate_lua_pattern_py(raw: str) -> str | None:
     if not s:
         return None
     if re.search(r"[\x00-\x1f\x7f]", s):
-        return "Wzorzec Lua zawiera niedozwolone znaki sterujące."
+        return _tr('Wzorzec Lua zawiera niedozwolone znaki sterujące.',
+            'Lua pattern contains invalid control characters.')
     if '"' in s:
-        return 'Wzorzec Lua nie może zawierać cudzysłowu (").'
+        return _tr('Wzorzec Lua nie może zawierać cudzysłowu (").',
+            'Lua patterns cannot contain a double quote (").')
     depth_paren = 0
     in_class = False
     i = 0
@@ -381,7 +396,8 @@ def _validate_lua_pattern_py(raw: str) -> str | None:
         ch = s[i]
         if ch == "%":
             if i + 1 >= n:
-                return "Samotny znak % na końcu wzorca Lua przerywa działanie skryptu."
+                return _tr('Samotny znak % na końcu wzorca Lua przerywa działanie skryptu.',
+                    'A trailing % breaks the Lua pattern.')
             i += 2
             continue
         if in_class:
@@ -399,12 +415,14 @@ def _validate_lua_pattern_py(raw: str) -> str | None:
             elif ch == ")":
                 depth_paren -= 1
                 if depth_paren < 0:
-                    return "Niedomknięty lub zbędny nawias ) we wzorcu Lua."
+                    return _tr('Niedomknięty lub zbędny nawias ) we wzorcu Lua.',
+                        'Unmatched closing parenthesis in Lua pattern.')
         i += 1
     if in_class:
-        return "Niedomknięty nawias kwadratowy [...] we wzorcu Lua."
+        return _tr('Niedomknięty nawias kwadratowy [...] we wzorcu Lua.',
+            'Unclosed square bracket in Lua pattern.')
     if depth_paren != 0:
-        return "Niedomknięty nawias okrągły (...) we wzorcu Lua."
+        return _tr('Niedomknięty nawias okrągły (...) we wzorcu Lua.', 'Unclosed parenthesis in Lua pattern.')
     return None
 
 
@@ -574,33 +592,86 @@ def resolve_game_content_dir(win64_dir: Path | None) -> Path | None:
     return cand
 
 
+def _steam_common_dirs():
+    """Read current and legacy Steam library entries without scanning drives."""
+    roots = [Path(os.environ.get("ProgramFiles(x86)", "C:/Program Files (x86)")) / "Steam"]
+    try:
+        import winreg
+        for hive, subkey, valname in (
+            (winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath"),
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath"),
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Valve\Steam", "InstallPath"),
+        ):
+            try:
+                with winreg.OpenKey(hive, subkey) as key:
+                    val = str(winreg.QueryValueEx(key, valname)[0] or "").strip()
+                    if val:
+                        roots.insert(0, Path(val))
+            except OSError:
+                continue
+    except (ImportError, OSError):
+        pass
+    libraries = list(roots)
+    for root in roots:
+        for folder in ("steamapps", "config"):
+            try:
+                vdf = (root / folder / "libraryfolders.vdf").read_text("utf-8-sig", errors="replace")
+            except OSError:
+                continue
+            for raw in re.findall(r'"(?:path|\d+)"\s*"([^"]+)"', vdf, re.I):
+                candidate = Path(raw.replace("\\\\", "\\"))
+                if candidate.is_absolute():
+                    libraries.append(candidate)
+    libraries.extend(Path(f"{drive}:/SteamLibrary") for drive in "CDE")
+    seen: set[str] = set()
+    common_dirs: list[Path] = []
+    for lib in libraries:
+        key = os.path.normcase(os.path.normpath(str(lib)))
+        if key not in seen:
+            seen.add(key)
+            common_dirs.append(lib / "steamapps/common")
+    return common_dirs
+
+
+def _is_valid_game_win64(w64: Path | None) -> bool:
+    if not w64 or not w64.is_dir():
+        return False
+    if w64.name.lower() == "win64" and w64.parent.name.lower() == "binaries":
+        if any(w64.glob("*-Win64-Shipping.exe")):
+            return True
+        if (w64.parent.parent / "Content" / "Paks").is_dir():
+            return True
+    return False
+
+
 def auto_detect_game_dir() -> str | None:
     try:
-        folder_names = [
+        full_names = (
             "PUKEY GODDESS SHOT TRICK",
             "PUKEY_GODDESS_SHOT_TRICK",
             "Drunken Goddess Reflux",
+        )
+        demo_names = (
             "PUKEY GODDESS SHOT TRICK Demo",
             "PUKEY_GODDESS_SHOT_TRICK_Demo",
-        ]
+            "Drunken Goddess Reflux Demo",
+        )
         roots = [
-            Path("C:/Program Files (x86)/Steam/steamapps/common"),
-            Path("C:/SteamLibrary/steamapps/common"),
-            Path("D:/SteamLibrary/steamapps/common"),
-            Path("E:/SteamLibrary/steamapps/common"),
+            *_steam_common_dirs(),
             Path("C:/Games"),
             Path("D:/Games"),
             Path("E:/Games"),
         ]
-        for root in roots:
-            if not root.exists():
-                continue
-            for name in folder_names:
-                cand = root / name
-                if cand.exists():
-                    w64 = resolve_win64_dir(str(cand))
-                    if w64 and w64.exists():
-                        return str(w64)
+        for group in (full_names, demo_names):
+            for root in roots:
+                if not root.exists():
+                    continue
+                for name in group:
+                    cand = root / name
+                    if cand.exists():
+                        w64 = resolve_win64_dir(str(cand))
+                        if _is_valid_game_win64(w64):
+                            return str(w64)
     except Exception:
         pass
     return None
@@ -610,6 +681,379 @@ def _dialog_enum(name: str):
     if hasattr(webview, "FileDialog"):
         return getattr(webview.FileDialog, name)
     return getattr(webview, f"{name}_DIALOG")
+
+
+def _move_replace(src: Path, dst: Path):
+    """Atomic rename, or copy beside the destination before replacing across drives."""
+    try:
+        src.replace(dst)
+        return
+    except OSError as exc:
+        if exc.errno != errno.EXDEV and getattr(exc, "winerror", None) != 17:
+            raise
+    with tempfile.TemporaryDirectory(dir=dst.parent, prefix=".wml-copy-") as folder:
+        pending = Path(folder) / "pending"
+        shutil.copyfile(src, pending)
+        if pending.stat().st_size != src.stat().st_size:
+            raise OSError(_tr('Niepełna kopia WolfMedia', 'Incomplete WolfMedia copy'))
+        pending.replace(dst)
+        src.unlink()
+
+
+def _normalize_manifest(raw, stem):
+    if not isinstance(raw, dict):
+        raise ValueError(_tr('Nieprawidłowy plik wolfmod.json', 'Invalid wolfmod.json'))
+    result = raw.copy()
+    for key, fallback in (("name", stem), ("id", stem), ("author", "Unknown"),
+                          ("version", ""), ("description", ""), ("gameEdition", "unknown")):
+        value = raw.get(key)
+        result[key] = (str(value).strip() if type(value) in (str, int, float) else "") or fallback
+    for key in ("movies", "paks", "textures", "audio", "texts"):
+        items = raw.get(key)
+        result[key] = []
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if key in ("movies", "paks"):
+                if isinstance(item, dict):
+                    item = item.get("file") or item.get("relPath")
+                if isinstance(item, str) and item.strip():
+                    result[key].append(item)
+                continue
+            if isinstance(item, str):
+                item = {"file": item}
+            if not isinstance(item, dict):
+                continue
+            name = item.get("file") or item.get("filename") or item.get("virtualPath")
+            if isinstance(name, str) and name.strip():
+                entry = {**item, "file": name}
+                for field in ("virtualPath", "targetKey", "targetPattern", "kind", "label"):
+                    if field in entry and not isinstance(entry[field], str):
+                        entry.pop(field)
+                result[key].append(entry)
+    return result
+
+
+def _read_manifest(archive, stem):
+    if archive.getinfo("wolfmod.json").file_size > 8 * 1024 * 1024:
+        raise ValueError("wolfmod.json > 8 MiB")
+    return _normalize_manifest(json.loads(archive.read("wolfmod.json").decode("utf-8-sig")), stem)
+
+
+_RESERVED_BASE_PAKS = {
+    "global.utoc",
+    "global.ucas",
+    "pukey_goddess_shot_trick-windows.pak",
+    "pukey_goddess_shot_trick-windows.utoc",
+    "pukey_goddess_shot_trick-windows.ucas",
+}
+_COVER_IMAGE_NAMES = {
+    "cover.png",
+    "cover.jpg",
+    "cover.jpeg",
+    "preview.png",
+    "preview.jpg",
+    "thumbnail.png",
+    "thumb.png",
+}
+_TEXTURE_FOLDER_HINTS = {"textures", "texture", "famswap", "2d", "sprites"}
+
+
+def _slugify_mod_id(raw: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", (raw or "").lower()).strip("-")[:48]
+    return slug or "imported-mod"
+
+
+def _infer_version_from_stem(stem: str) -> str:
+    m = re.search(r"(?:^|[\s._-])v(\d+(?:\.\d+){1,3})(?:$|[\s._-])", stem, re.I)
+    return m.group(1) if m else "1.0.0"
+
+
+def _normalize_generic_movie_rel(raw_path: str) -> str:
+    norm = raw_path.replace("\\", "/").lstrip("/")
+    low = norm.lower()
+    idx = low.find("bacchus/movie/")
+    if idx >= 0:
+        return "Bacchus/Movie/" + norm[idx + len("bacchus/movie/"):]
+    parts = [p for p in norm.split("/") if p]
+    for marker in ("movies", "movie"):
+        for i, seg in enumerate(parts[:-1]):
+            if seg.lower() == marker:
+                sub = "/".join(parts[i + 1:])
+                if sub:
+                    return sub
+    return _sanitize_filename_py(Path(norm).name, "clip.mp4")
+
+
+def _convert_generic_zip_to_wolfmod(archive: zipfile.ZipFile, members: list[zipfile.ZipInfo], temp: Path, stem: str):
+    """Auto-convert third-party mod ZIPs (.pak/.utoc/.ucas, .mp4, 2D PNG, audio, .locres) into a valid .wolfmod."""
+    lower_names = {Path(m.filename).name.lower() for m in members}
+    if "ue4ss.dll" in lower_names or "dwmapi.dll" in lower_names:
+        raise ValueError(
+            _tr(
+                "To jest archiwum instalacyjne UE4SS, a nie mod gry. Zainstaluj UE4SS w zakładce „Środowisko gry” → „Wybierz .zip ręcznie”.",
+                "This is a UE4SS installation archive, not a game mod. Install UE4SS in the 'Game Environment' tab -> 'Pick .zip manually'.",
+            )
+        )
+
+    pak_members: list[tuple[zipfile.ZipInfo, str]] = []
+    seen_paks: set[str] = set()
+    movie_members: list[tuple[zipfile.ZipInfo, str]] = []
+    seen_movies: set[str] = set()
+    audio_members: list[tuple[zipfile.ZipInfo, str]] = []
+    seen_audio: set[str] = set()
+    text_members: list[tuple[zipfile.ZipInfo, str, dict]] = []
+    seen_texts: set[str] = set()
+    candidate_images: list[zipfile.ZipInfo] = []
+    cover_member: zipfile.ZipInfo | None = None
+
+    for m in members:
+        norm = m.filename.replace("\\", "/").lstrip("/")
+        base = Path(norm).name
+        low_base = base.lower()
+        ext = Path(base).suffix.lower()
+
+        if ext in (".pak", ".utoc", ".ucas"):
+            fname = _sanitize_filename_py(base, "")
+            if not fname:
+                continue
+            low_f = fname.lower()
+            if low_f.startswith("wolfmedia_9_p.") or low_f in _RESERVED_BASE_PAKS:
+                raise ValueError(
+                    _tr(
+                        f"Zastrzeżona nazwa archiwum gry/WML: {fname}",
+                        f"Reserved base-game or WML archive name: {fname}",
+                    )
+                )
+            if low_f in seen_paks:
+                raise ValueError(_tr(f"Powtórzony plik PAK w archiwum: {fname}", f"Duplicate PAK file in archive: {fname}"))
+            seen_paks.add(low_f)
+            pak_members.append((m, fname))
+        elif ext == ".mp4":
+            rel = _normalize_generic_movie_rel(norm)
+            if rel.lower() not in seen_movies:
+                seen_movies.add(rel.lower())
+                movie_members.append((m, rel))
+        elif ext in (".wav", ".ogg", ".mp3"):
+            fname = _sanitize_filename_py(base, "")
+            if fname and fname.lower() not in seen_audio:
+                seen_audio.add(fname.lower())
+                audio_members.append((m, fname))
+        elif ext == ".locres":
+            fname = _sanitize_filename_py(base, "")
+            if not fname:
+                continue
+            parts = [p for p in norm.split("/") if p]
+            culture = parts[-2] if len(parts) >= 2 and 2 <= len(parts[-2]) <= 10 else ""
+            low_norm = norm.lower()
+            loc_idx = low_norm.find("localization/")
+            vpath = norm[loc_idx:] if loc_idx >= 0 else norm
+            rel_t = f"{culture}/{fname}" if culture else fname
+            if rel_t.lower() not in seen_texts:
+                seen_texts.add(rel_t.lower())
+                text_members.append((
+                    m,
+                    rel_t,
+                    {
+                        "file": rel_t,
+                        "virtualPath": vpath,
+                        "culture": culture,
+                        "sourceType": "locres",
+                        "overrideCount": 0,
+                    },
+                ))
+        elif ext == ".json" and m.file_size <= 8 * 1024 * 1024:
+            try:
+                doc = json.loads(archive.read(m).decode("utf-8-sig"))
+                if isinstance(doc, dict) and (
+                    isinstance(doc.get("overrides"), list) or isinstance(doc.get("rules"), list)
+                ):
+                    fname = _sanitize_filename_py(base, "")
+                    if fname and fname.lower() not in seen_texts:
+                        seen_texts.add(fname.lower())
+                        text_members.append((
+                            m,
+                            fname,
+                            {
+                                "file": fname,
+                                "virtualPath": str(doc.get("virtualPath") or ""),
+                                "culture": str(doc.get("culture") or ""),
+                                "sourceType": str(doc.get("sourceType") or "json"),
+                                "overrideCount": len(doc.get("overrides") or []) + len(doc.get("rules") or []),
+                            },
+                        ))
+            except Exception:
+                pass
+        elif ext in (".png", ".jpg", ".jpeg", ".webp"):
+            if low_base in _COVER_IMAGE_NAMES and cover_member is None:
+                cover_member = m
+            else:
+                candidate_images.append(m)
+
+    texture_members: list[tuple[zipfile.ZipInfo, str]] = []
+    seen_textures: set[str] = set()
+    for m in candidate_images:
+        norm = m.filename.replace("\\", "/").lstrip("/")
+        parts = [p.lower() for p in norm.split("/")[:-1]]
+        base = Path(norm).name
+        low_base = base.lower()
+        upper_base = base.upper()
+        is_explicit_tex = (
+            any(seg in _TEXTURE_FOLDER_HINTS for seg in parts)
+            or low_base in ("bar.png", "game.png")
+            or upper_base.startswith(("T_", "TX_", "MI_", "SPR_"))
+        )
+        if is_explicit_tex or not pak_members:
+            fname = _sanitize_filename_py(base, "")
+            if fname and fname.lower() not in seen_textures:
+                seen_textures.add(fname.lower())
+                texture_members.append((m, fname))
+
+    if not (pak_members or movie_members or audio_members or text_members or texture_members):
+        raise ValueError(
+            _tr(
+                "Nie znaleziono obsługiwanych plików moda (wolfmod.json, .wolfmod, .pak/.utoc/.ucas, .mp4, tekstur 2D, audio ani .locres). Aby spakować własne zasoby lub nietypową strukturę moda, użyj Wolf Mod Studio.",
+                "No supported mod files found (wolfmod.json, .wolfmod, .pak/.utoc/.ucas, .mp4, 2D textures, audio, or .locres). To package custom assets or non-standard mod layouts, build a native .wolfmod package in Wolf Mod Studio.",
+            )
+        )
+
+    summary_parts: list[str] = []
+    if pak_members:
+        summary_parts.append(f"{len(pak_members)} ~mods")
+    if movie_members:
+        summary_parts.append(f"{len(movie_members)} MP4")
+    if texture_members:
+        summary_parts.append(f"{len(texture_members)} 2D")
+    if audio_members:
+        summary_parts.append(f"{len(audio_members)} audio")
+    if text_members:
+        summary_parts.append(f"{len(text_members)} text")
+
+    display_name = re.sub(r"[_\s]+", " ", stem).strip() or stem
+    manifest = {
+        "formatVersion": "1.0",
+        "id": _slugify_mod_id(stem),
+        "name": display_name,
+        "version": _infer_version_from_stem(stem),
+        "author": "External Mod (ZIP)",
+        "description": _tr(
+            f"Automatycznie skonwertowano z obcego archiwum .zip ({', '.join(summary_parts)}) przez Wolf Mod Loader. Uwaga: niezweryfikowana paczka .zip może wymagać ręcznego dopasowania — w razie błędów przebuduj ją w Wolf Mod Studio do natywnego formatu .wolfmod.",
+            f"Auto-converted from third-party .zip archive ({', '.join(summary_parts)}) by Wolf Mod Loader. Note: unverified generic .zip packages may have mismatched paths or assets — if issues occur in-game, rebuild this mod in Wolf Mod Studio into a native .wolfmod.",
+        ),
+        "gameEdition": "both",
+        "createdAt": datetime.now(timezone.utc).isoformat(),
+        "buildSig": BUILD_SIG,
+        "hasCover": cover_member is not None,
+        "gameMode": "always",
+        "hideFlipbooks": True,
+        "movies": [rel for _, rel in movie_members],
+        "textures": [
+            {
+                "slotKey": "bar" if fname.lower() == "bar.png" else ("game" if fname.lower() == "game.png" else Path(fname).stem),
+                "file": fname,
+                "targetPattern": "bar" if fname.lower() == "bar.png" else ("game" if fname.lower() == "game.png" else Path(fname).stem),
+                "componentType": "MaterialInstanceDynamic",
+                "paramName": "Texture",
+            }
+            for _, fname in texture_members
+        ],
+        "audio": [
+            {
+                "file": fname,
+                "kind": "voice_sfx",
+                "targetKey": Path(fname).stem,
+                "label": Path(fname).stem,
+            }
+            for _, fname in audio_members
+        ],
+        "texts": [meta for _, _, meta in text_members],
+        "paks": [fname for _, fname in pak_members],
+    }
+
+    pending = temp / (secrets.token_hex(12) + ".tmp")
+    with zipfile.ZipFile(pending, "x") as out:
+        out.writestr("wolfmod.json", json.dumps(manifest, indent=2, ensure_ascii=False).encode("utf-8"), compress_type=zipfile.ZIP_DEFLATED)
+        if cover_member is not None:
+            cov_ext = Path(cover_member.filename).suffix.lower()
+            cov_name = "cover.jpg" if cov_ext in (".jpg", ".jpeg") else "cover.png"
+            with archive.open(cover_member) as r, out.open(cov_name, "w") as w:
+                shutil.copyfileobj(r, w)
+        for m, fname in pak_members:
+            with archive.open(m) as r, out.open(f"paks/{fname}", "w") as w:
+                shutil.copyfileobj(r, w)
+        for m, rel in movie_members:
+            with archive.open(m) as r, out.open(f"movies/{rel}", "w") as w:
+                shutil.copyfileobj(r, w)
+        for m, fname in texture_members:
+            with archive.open(m) as r, out.open(f"textures/{fname}", "w") as w:
+                shutil.copyfileobj(r, w)
+        for m, fname in audio_members:
+            zi = zipfile.ZipInfo(f"audio/{fname}")
+            zi.compress_type = zipfile.ZIP_DEFLATED if fname.lower().endswith(".wav") else zipfile.ZIP_STORED
+            with archive.open(m) as r, out.open(zi, "w") as w:
+                shutil.copyfileobj(r, w)
+        for m, rel_t, _ in text_members:
+            zi = zipfile.ZipInfo(f"texts/{rel_t}")
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            with archive.open(m) as r, out.open(zi, "w") as w:
+                shutil.copyfileobj(r, w)
+    with zipfile.ZipFile(pending) as check:
+        _read_manifest(check, stem)
+    return pending, stem + ".wolfmod"
+
+
+def _prepare_packages(src, temp, filename, nested=True):
+    """Accept a root manifest, a directory wrapper, an archive of .wolfmod packs, or a generic mod ZIP."""
+    stem = Path(_sanitize_filename_py(filename, "mod.wolfmod")).stem
+    with zipfile.ZipFile(src) as archive:
+        members = [m for m in archive.infolist() if not m.is_dir()
+                   and not m.filename.startswith("__MACOSX/")]
+        if len(members) > 50000 or sum(m.file_size for m in members) > 8 * 1024**3:
+            raise ValueError(_tr('Limit ZIP: 50000 plików / 8 GiB', 'ZIP limit: 50000 files / 8 GiB'))
+        seen = set()
+        for entry in members:
+            name = entry.filename
+            if (name.startswith("/") or "\\" in name or ":" in name or ".." in name.split("/")
+                    or name.casefold() in seen):
+                raise ValueError(_tr('Nieprawidłowa ścieżka ZIP: ', 'Invalid ZIP path: ') + name)
+            seen.add(name.casefold())
+        manifests = [m.filename for m in members if Path(m.filename).name.lower() == "wolfmod.json"]
+        if not manifests and nested:
+            packages = [m for m in members if m.filename.lower().endswith(".wolfmod")]
+            if packages:
+                if len(packages) > 100:
+                    raise ValueError(_tr('Limit: maksymalnie 100 plików .wolfmod w jednym archiwum', 'Limit: at most 100 .wolfmod files per archive'))
+                for m in packages:
+                    inner = temp / (secrets.token_hex(12) + ".zip")
+                    with archive.open(m) as r, inner.open("xb") as w:
+                        shutil.copyfileobj(r, w)
+                    yield from _prepare_packages(inner, temp, Path(m.filename).name, False)
+                return
+            pending, out_name = _convert_generic_zip_to_wolfmod(archive, members, temp, stem)
+            yield pending, out_name, True
+            return
+        if len(manifests) != 1:
+            raise ValueError(_tr('Wymagany jeden plik wolfmod.json', 'Expected one wolfmod.json'))
+        name = manifests[0]
+        pending = temp / (secrets.token_hex(12) + ".tmp")
+        if name == "wolfmod.json":
+            _read_manifest(archive, stem)
+            if archive.testzip() is not None:
+                raise zipfile.BadZipFile("CRC")
+            shutil.copyfile(src, pending)
+        else:
+            prefix = name[:-len("wolfmod.json")]
+            with zipfile.ZipFile(pending, "x") as out:
+                for m in members:
+                    if m.filename.startswith(prefix):
+                        rel = m.filename[len(prefix):]
+                        if not rel or rel.startswith("/"):
+                            raise ValueError(_tr('Nieprawidłowa ścieżka ZIP', 'Invalid ZIP path'))
+                        with archive.open(m) as r, out.open("wolfmod.json" if m.filename == name else rel, "w") as w:
+                            shutil.copyfileobj(r, w)
+            with zipfile.ZipFile(pending) as check:
+                _read_manifest(check, stem)
+        yield pending, stem + ".wolfmod", False
 
 
 class WolfLoaderApi:
@@ -890,7 +1334,7 @@ class WolfLoaderApi:
                 except Exception:
                     pass
                 time.sleep(0.04 * (attempt + 1))
-        return False, last_err or "Nieznany błąd zapisu pliku."
+        return False, last_err or self._tr('Nieznany błąd zapisu pliku.', 'Unknown file write error.')
 
     def _register_shared_library(self):
         try:
@@ -1109,9 +1553,7 @@ class WolfLoaderApi:
                 names = set(zf.namelist())
                 if "wolfmod.json" not in names:
                     return None
-                manifest = json.loads(zf.read("wolfmod.json").decode("utf-8", errors="ignore"))
-                if not isinstance(manifest, dict):
-                    return None
+                manifest = _read_manifest(zf, pkg.stem)
                 cover_path: Path | None = None
                 cover_url: str | None = None
                 for cname in ("cover.png", "cover.jpg", "cover.webp"):
@@ -1507,7 +1949,7 @@ class WolfLoaderApi:
             if detected:
                 self._state["gameDir"] = detected
         self._save_config()
-        return self._build_state_payload(True, "Zaktualizowano diagnostykę środowiska gry.")
+        return self._build_state_payload(True, self._tr('Zaktualizowano diagnostykę środowiska gry.', 'Game environment diagnostics refreshed.'))
 
     def pick_game_dir(self):
         if not self._window:
@@ -1517,8 +1959,8 @@ class WolfLoaderApi:
         if cur_gd and Path(cur_gd).exists():
             start_dir = cur_gd
         else:
-            steam_common = Path(r"C:\Program Files (x86)\Steam\steamapps\common")
-            if steam_common.is_dir():
+            steam_common = next((d for d in _steam_common_dirs() if d.is_dir()), None)
+            if steam_common and steam_common.is_dir():
                 start_dir = str(steam_common)
         try:
             res = (
@@ -1541,57 +1983,73 @@ class WolfLoaderApi:
 
     def pick_and_import_wolfmod(self):
         if not self._window:
-            return self._build_state_payload(False, "Okno nie jest gotowe.")
+            return self._build_state_payload(False, self._tr('Okno nie jest gotowe.', 'The window is not ready.'))
         res = self._window.create_file_dialog(
             _dialog_enum("OPEN"),
             allow_multiple=True,
-            file_types=("WolfMod Packages (*.wolfmod;*.zip)", "Wszystkie pliki (*.*)"),
+            file_types=("WolfMod Packages (*.wolfmod;*.zip)", self._tr('Wszystkie pliki (*.*)', 'All files (*.*)')),
         )
         if not res:
             return self._build_state_payload(True, "")
         paths = list(res) if isinstance(res, (list, tuple)) else [res]
-        imported = 0
-        for p_str in paths:
-            src = Path(str(p_str))
-            if not src.is_file():
-                continue
-            try:
-                with zipfile.ZipFile(src, "r") as zf:
-                    if "wolfmod.json" not in zf.namelist():
-                        continue
-                dst_name = _sanitize_filename_py(
-                    src.name if src.suffix.lower() == ".wolfmod" else f"{src.stem}.wolfmod",
-                    "mod.wolfmod",
-                )
-                if not dst_name.lower().endswith(".wolfmod"):
-                    dst_name += ".wolfmod"
-                dst = self.library_dir / dst_name
-                if src.resolve() != dst.resolve():
-                    shutil.copy2(src, dst)
-                imported += 1
-            except Exception:
-                continue
-        if imported == 0:
-            return self._build_state_payload(
-                False, "Wybrany plik nie jest poprawną paczką .wolfmod (brak wolfmod.json)."
-            )
-        return self._build_state_payload(True, f"Zaimportowano {imported} paczek .wolfmod do biblioteki.")
+        return self._import_packages([(Path(p), Path(p).name) for p in paths])
+
+    def _import_packages(self, sources):
+        try:
+            converted_count = 0
+            with tempfile.TemporaryDirectory(dir=self.library_dir) as tmp:
+                prepared = {}
+                for src, filename in sources:
+                    for pending, name, was_converted in _prepare_packages(src, Path(tmp), filename):
+                        if name.casefold() in prepared:
+                            raise ValueError(self._tr(f"Powtórzona nazwa: {name}", f"Duplicate name: {name}"))
+                        prepared[name.casefold()] = (pending, name)
+                        if was_converted:
+                            converted_count += 1
+                for pending, name in prepared.values():
+                    pending.replace(self.library_dir / name)
+                    self._pkg_cache.pop(name.lower(), None)
+            count = len(prepared)
+            if converted_count > 0:
+                return self._build_state_payload(True, self._tr(
+                    "Zaimportowano paczki: {} (automatycznie przekonwertowano {} z obcego .zip → .wolfmod). Uwaga: paczki z niezweryfikowanych archiwów .zip mogą powodować błędy w grze — w razie problemów przebuduj moda w Wolf Mod Studio do czystego formatu .wolfmod.",
+                    "Imported packages: {} (auto-converted {} from third-party .zip -> .wolfmod). Warning: auto-converted generic .zip packages are unverified and may cause issues in-game — if problems occur, rebuild the mod into a native .wolfmod package in Wolf Mod Studio.",
+                ).format(count, converted_count))
+            return self._build_state_payload(True, self._tr(
+                f"Zaimportowano paczki: {count}.", f"Imported packages: {count}."))
+        except zipfile.BadZipFile:
+            return self._build_state_payload(False, self._tr(
+                "Błąd importu paczki: plik archiwum jest uszkodzony lub nie jest prawidłowym plikiem ZIP/.wolfmod (np. przerwane pobieranie albo archiwum RAR/7z ze zmienionym rozszerzeniem).",
+                "Package import failed: archive is corrupted or not a valid ZIP/.wolfmod file (for example, an incomplete download or a RAR/7z archive renamed to .zip).",
+            ))
+        except json.JSONDecodeError as exc:
+            return self._build_state_payload(False, self._tr(
+                "Błąd importu paczki: plik wolfmod.json zawiera błędną składnię JSON (linia {}, kolumna {}). Przebuduj paczkę w Wolf Mod Studio.",
+                "Package import failed: wolfmod.json contains invalid JSON syntax (line {}, column {}). Rebuild the package in Wolf Mod Studio.",
+            ).format(exc.lineno, exc.colno))
+        except UnicodeDecodeError:
+            return self._build_state_payload(False, self._tr(
+                "Błąd importu paczki: plik wolfmod.json ma nieprawidłowe kodowanie znaków (wymagane UTF-8).",
+                "Package import failed: wolfmod.json has invalid character encoding (UTF-8 required).",
+            ))
+        except PermissionError:
+            return self._build_state_payload(False, self._tr(
+                "Błąd importu paczki: brak uprawnień zapisu do folderu biblioteki Data\\Library (plik może być zablokowany przez inny proces).",
+                "Package import failed: cannot write to Data\\Library (file may be locked by another process or antivirus).",
+            ))
+        except Exception as exc:
+            return self._build_state_payload(False, self._tr(
+                f"Błąd importu paczki: {exc}", f"Package import failed: {exc}"))
 
     def import_wolfmod_base64(self, filename: str, base64_data: str):
         try:
-            raw = base64.b64decode(base64_data)
-            clean_name = _sanitize_filename_py(str(filename or "mod.wolfmod"), "mod.wolfmod")
-            if not clean_name.lower().endswith(".wolfmod"):
-                clean_name = f"{Path(clean_name).stem}.wolfmod"
-            dst = self.library_dir / clean_name
-            dst.write_bytes(raw)
-            with zipfile.ZipFile(dst, "r") as zf:
-                if "wolfmod.json" not in zf.namelist():
-                    dst.unlink(missing_ok=True)
-                    return self._build_state_payload(False, f"Plik {clean_name} nie zawiera wolfmod.json.")
-            return self._build_state_payload(True, f"Zaimportowano paczkę {clean_name} do biblioteki.")
+            with tempfile.TemporaryDirectory(dir=self.library_dir) as tmp:
+                src = Path(tmp) / "upload.zip"
+                src.write_bytes(base64.b64decode(base64_data, validate=True))
+                return self._import_packages([(src, filename or "mod.wolfmod")])
         except Exception as exc:
-            return self._build_state_payload(False, f"Błąd importu paczki: {exc}")
+            return self._build_state_payload(False, self._tr(
+                f"Błąd importu paczki: {exc}", f"Package import failed: {exc}"))
 
     def remove_wolfmod(self, mod_id: str):
         with self._config_lock:
@@ -1618,8 +2076,8 @@ class WolfLoaderApi:
                             pass
                 self._state.get("modStates", {}).pop(target["id"], None)
                 self._save_config()
-                return self._build_state_payload(True, f"Usunięto paczkę {target['filename']}.")
-            return self._build_state_payload(False, "Nie znaleziono wskazanej paczki.")
+                return self._build_state_payload(True, self._tr('Usunięto paczkę {}.', 'Removed package {}.').format(target['filename']))
+            return self._build_state_payload(False, self._tr('Nie znaleziono wskazanej paczki.', 'Package not found.'))
 
     def set_mod_enabled(self, mod_id: str, enabled: bool):
         with self._config_lock:
@@ -1669,9 +2127,10 @@ class WolfLoaderApi:
     def save_profile(self, name: str):
         clean = str(name or "").strip()
         if not clean:
-            return self._build_state_payload(False, "Podaj nazwę profilu.")
+            return self._build_state_payload(False, self._tr('Podaj nazwę profilu.', 'Enter a profile name.'))
         if re.search(r"[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]", clean):
-            return self._build_state_payload(False, "Nazwa profilu zawiera niedozwolone znaki sterujące.")
+            return self._build_state_payload(False, self._tr('Nazwa profilu zawiera niedozwolone znaki sterujące.',
+                'Profile name contains invalid control characters.'))
         with self._config_lock:
             mods = self._scan_library_mods()
             snap = self._build_profile_snapshot(mods)
@@ -1681,7 +2140,7 @@ class WolfLoaderApi:
                 existing["name"] = clean
                 existing.update(snap)
                 prof_id = existing["id"]
-                msg = f"Zaktualizowano profil postaci „{clean}”."
+                msg = self._tr('Zaktualizowano profil postaci „{}”.', 'Updated character profile “{}”.').format(clean)
             else:
                 prof = {
                     "id": f"prof_{int(time.time() * 1000)}",
@@ -1690,14 +2149,15 @@ class WolfLoaderApi:
                 }
                 profiles.append(prof)
                 prof_id = prof["id"]
-                msg = f"Zapisano profil postaci „{clean}”."
+                msg = self._tr('Zapisano profil postaci „{}”.', 'Saved character profile “{}”.').format(clean)
             self._state["activeProfileId"] = prof_id
             self._state["profilesCleared"] = False
             saved_ok, save_err = self._save_config()
             if not saved_ok:
                 return self._build_state_payload(
                     False,
-                    f"Nie udało się zapisać profilu na dysku ({self.config_path}): {save_err}",
+                    self._tr('Nie udało się zapisać profilu na dysku ({}): {}',
+                        'Could not save the profile to disk ({}): {}').format(self.config_path, save_err),
                 )
         return self._build_state_payload(True, msg)
 
@@ -1706,7 +2166,7 @@ class WolfLoaderApi:
             profiles = self._state.get("profiles") or []
             prof = next((p for p in profiles if p.get("id") == profile_id), None)
             if not prof:
-                return self._build_state_payload(False, "Nie znaleziono profilu.")
+                return self._build_state_payload(False, self._tr('Nie znaleziono profilu.', 'Profile not found.'))
             mods = self._scan_library_mods()
             prof.update(self._build_profile_snapshot(mods))
             self._state["activeProfileId"] = profile_id
@@ -1715,10 +2175,12 @@ class WolfLoaderApi:
             if not saved_ok:
                 return self._build_state_payload(
                     False,
-                    f"Nie udało się zapisać aktualizacji profilu na dysku: {save_err}",
+                    self._tr('Nie udało się zapisać aktualizacji profilu na dysku: {}',
+                        'Could not save profile changes: {}').format(save_err),
                 )
             pname = prof.get("name") or profile_id
-        return self._build_state_payload(True, f"Zaktualizowano profil „{pname}” bieżącym zestawem modów.")
+        return self._build_state_payload(True, self._tr('Zaktualizowano profil „{}” bieżącym zestawem modów.',
+            'Updated “{}” with the current mod selection.').format(pname))
 
     def apply_profile(self, profile_id: str):
         with self._config_lock:
@@ -1806,14 +2268,15 @@ class WolfLoaderApi:
             if not saved_ok:
                 return self._build_state_payload(
                     False,
-                    f"Nie udało się zapisać usunięcia profilu na dysku: {save_err}",
+                    self._tr('Nie udało się zapisać usunięcia profilu na dysku: {}',
+                        'Could not save the profile deletion: {}').format(save_err),
                 )
-        return self._build_state_payload(True, "Usunięto profil.")
+        return self._build_state_payload(True, self._tr('Usunięto profil.', 'Profile deleted.'))
 
     def fix_mods_txt(self, game_dir: str = ""):
         w64 = resolve_win64_dir(game_dir or self._state.get("gameDir", ""))
         if not w64 or not w64.exists():
-            return self._build_state_payload(False, "Najpierw wskaż poprawny folder gry.")
+            return self._build_state_payload(False, self._tr('Najpierw wskaż poprawny folder gry.', 'Select a valid game folder first.'))
         mods_dir = w64 / "ue4ss" / "Mods"
         mods_dir.mkdir(parents=True, exist_ok=True)
         mt = mods_dir / "mods.txt"
@@ -1837,7 +2300,8 @@ class WolfLoaderApi:
             if k not in seen:
                 out_lines.append(f"{k} : {v}")
         mt.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
-        return self._build_state_payload(True, f"Naprawiono mods.txt (wyłączono moduły crashujące + włączono WolfRuntime): {mt}")
+        return self._build_state_payload(True, self._tr('Naprawiono mods.txt (wyłączono moduły crashujące + włączono WolfRuntime): {}',
+            'Repaired mods.txt by disabling unstable modules and enabling WolfRuntime: {}').format(mt))
 
     def _extract_ue4ss_zip(self, zip_path: Path, w64: Path) -> tuple[bool, str]:
         try:
@@ -1847,7 +2311,8 @@ class WolfLoaderApi:
                 has_core = bool({"ue4ss/ue4ss.dll","ue4ss.dll"}.intersection(names_low) and
                                 {"dwmapi.dll","xinput1_3.dll"}.intersection(names_low))
                 if not has_core:
-                    return False, f"Plik „{zip_path.name}” nie wygląda na archiwum UE4SS (brak UE4SS.dll / dwmapi.dll)."
+                    return False, self._tr('Plik „{}” nie wygląda na archiwum UE4SS (brak UE4SS.dll / dwmapi.dll).',
+                        '“{}” is not a UE4SS archive (missing UE4SS.dll or dwmapi.dll).').format(zip_path.name)
                 for member in zf.infolist():
                     if member.is_dir():
                         continue
@@ -1862,20 +2327,23 @@ class WolfLoaderApi:
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     with zf.open(member, "r") as src_f, open(dest, "wb") as dst_f:
                         shutil.copyfileobj(src_f, dst_f)
-            return True, f"Zainstalowano UE4SS z „{zip_path.name}”."
+            return True, self._tr('Zainstalowano UE4SS z „{}”.', 'Installed UE4SS from “{}”.').format(zip_path.name)
         except zipfile.BadZipFile:
-            return False, f"Plik „{zip_path.name}” jest uszkodzonym archiwum ZIP (pobierz go ponownie)."
+            return False, self._tr('Plik „{}” jest uszkodzonym archiwum ZIP (pobierz go ponownie).',
+                '“{}” is a corrupt ZIP archive. Download it again.').format(zip_path.name)
         except PermissionError:
-            return False, "Brak uprawnień do zapisu w Binaries\\Win64 (zamknij grę przed instalacją UE4SS)."
+            return False, self._tr('Brak uprawnień do zapisu w Binaries\\Win64 (zamknij grę przed instalacją UE4SS).',
+                'Cannot write to Binaries\\Win64. Close the game before installing UE4SS.')
         except Exception as exc:
-            return False, f"Błąd instalacji UE4SS: {exc}"
+            return False, self._tr('Błąd instalacji UE4SS: {}', 'UE4SS installation failed: {}').format(exc)
 
     def open_ue4ss_download_page(self):
         url = _resolve_verified_ue4ss_url()
         if not url:
             return {
                 "ok": False,
-                "message": "Wykryto naruszenie integralności linku UE4SS — otwieranie zablokowane ze względów bezpieczeństwa.",
+                "message": self._tr('Wykryto naruszenie integralności linku UE4SS — otwieranie zablokowane ze względów bezpieczeństwa.',
+                    'The UE4SS link failed verification and was blocked.'),
             }
         try:
             if os.name == "nt":
@@ -1907,7 +2375,7 @@ class WolfLoaderApi:
                 if item.is_file() and low.endswith(".zip") and "ue4ss" in low:
                     candidates.append(item)
         except OSError as exc:
-            return self._build_state_payload(False, f"Nie można przeskanować folderu Pobrane: {exc}")
+            return self._build_state_payload(False, self._tr('Nie można przeskanować folderu Pobrane: {}', 'Could not scan Downloads: {}').format(exc))
 
         candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
         chosen: Path | None = None
@@ -1970,40 +2438,41 @@ class WolfLoaderApi:
         try:
             parsed = json.loads(rules_json)
             if not isinstance(parsed, dict):
-                return self._build_state_payload(False, "Reguły muszą być obiektem JSON.")
+                return self._build_state_payload(False, self._tr('Reguły muszą być obiektem JSON.', 'Rules must be a JSON object.'))
             for key in _LUA_RULE_PATTERN_KEYS:
                 val = parsed.get(key)
                 if val is None:
                     continue
                 if not isinstance(val, list):
-                    return self._build_state_payload(False, f"Pole „{key}” musi być listą wzorców tekstowych.")
+                    return self._build_state_payload(False, self._tr('Pole „{}” musi być listą wzorców tekstowych.', '“{}” must be a list of text patterns.').format(key))
                 for item in val:
                     if not isinstance(item, str):
-                        return self._build_state_payload(False, f"Pole „{key}” zawiera wpis niebędący tekstem.")
+                        return self._build_state_payload(False, self._tr('Pole „{}” zawiera wpis niebędący tekstem.', '“{}” contains a non-text entry.').format(key))
                     pat_err = _validate_lua_pattern_py(item)
                     if pat_err:
                         return self._build_state_payload(False, f"{key} („{item}”): {pat_err}")
             self._state["runtimeRules"] = parsed
             self._save_config()
-            return self._build_state_payload(True, "Zapisano reguły runtime_rules.json.")
+            return self._build_state_payload(True, self._tr('Zapisano reguły runtime_rules.json.', 'Saved runtime_rules.json.'))
         except Exception as exc:
-            return self._build_state_payload(False, f"Błąd składni JSON: {exc}")
+            return self._build_state_payload(False, self._tr('Błąd składni JSON: {}', 'JSON syntax error: {}').format(exc))
 
     def reset_runtime_rules(self):
         self._state["runtimeRules"] = default_runtime_rules()
         self._save_config()
-        return self._build_state_payload(True, "Przywrócono domyślne reguły runtime_rules.json.")
+        return self._build_state_payload(True, self._tr('Przywrócono domyślne reguły runtime_rules.json.',
+            'Restored default runtime_rules.json rules.'))
 
     def _sync_media(self, w64, active):
         """Create and verify the overlay before touching the currently installed one."""
-        import tempfile
         paks = resolve_game_content_dir(w64) / "Paks"
         dest = paks / "~mods"
         marker = dest / "WolfMedia.json"
         filenames = ["WolfMedia_9_P" + ext for ext in (".ucas", ".utoc", ".pak")]
         old = json.loads(marker.read_text("utf-8")) if marker.is_file() else {}
         if not old and any((dest / name).exists() for name in filenames):
-            raise ValueError("WolfMedia_9_P już istnieje bez manifestu WolfMedia.json. Nie nadpisano plików.")
+            raise ValueError(self._tr('WolfMedia_9_P już istnieje bez manifestu WolfMedia.json. Nie nadpisano plików.',
+                'WolfMedia_9_P exists without WolfMedia.json. No files were overwritten.'))
         mods = []
         for mod in active:
             package = Path(mod["packagePath"])
@@ -2038,7 +2507,7 @@ class WolfLoaderApi:
             return {"audio":0,"textures":0,"movies":0,"texts":0,"textOverrides":0,"skipped":[],"duplicates":0}
         toc = paks / "PUKEY_GODDESS_SHOT_TRICK-Windows.utoc"
         if not toc.is_file():
-            raise ValueError("Brak kontenera gry "+str(toc))
+            raise ValueError(self._tr('Brak kontenera gry ', 'Missing game container: ')+str(toc))
         worker = next(
             (
                 cand
@@ -2052,8 +2521,9 @@ class WolfLoaderApi:
             get_bundle_dir() / "WolfMedia.py",
         )
         if not worker.is_file():
-            raise RuntimeError(f"Brak pliku WolfMedia.py ({worker}).")
-        self._set_deploy_progress(True, 3, "check", "Weryfikacja podpisu SHA-256 aktywnych paczek...")
+            raise RuntimeError(self._tr('Brak pliku WolfMedia.py ({}).', 'Missing WolfMedia.py ({}).').format(worker))
+        self._set_deploy_progress(True, 3, "check", self._tr('Weryfikacja podpisu SHA-256 aktywnych paczek...',
+            'Checking SHA-256 hashes of active packages...'))
         signature = hashlib.sha256(worker.read_bytes()+toc.read_bytes())
         for path in mods:
             with path.open("rb") as f:
@@ -2067,7 +2537,8 @@ class WolfLoaderApi:
                     h.update(block)
             return h.hexdigest()
         if old.get("signature")==stamp and all((dest/n).is_file() and digest(dest/n)==old["files"].get(n) for n in filenames):
-            self._set_deploy_progress(True, 78, "cached", "Nakładka WolfMedia_9_P jest już aktualna (cache SHA-256).")
+            self._set_deploy_progress(True, 78, "cached", self._tr('Nakładka WolfMedia_9_P jest już aktualna (cache SHA-256).',
+                'WolfMedia_9_P is up to date (SHA-256 cache).'))
             return old
         local_tools = next(
             (
@@ -2085,7 +2556,8 @@ class WolfLoaderApi:
         tools = local_tools or (root / "Senko-1.5.0-beta/Workshop/tools" if root else None)
         if not tools or not tools.is_dir():
             raise RuntimeError(
-                "Brak narzędzi budowy WolfMedia w Data\\tools\\ (retoc.exe, repak.exe, binka.dll)."
+                self._tr('Brak narzędzi budowy WolfMedia w Data\\tools\\ (retoc.exe, repak.exe, binka.dll).',
+                    'Missing WolfMedia tools in Data\\tools\\ (retoc.exe, repak.exe, binka.dll).')
             )
         # Always run self-worker when packaged (Nuitka or PyInstaller) so WML is 100% standalone
         packaged = _is_packaged()
@@ -2094,7 +2566,7 @@ class WolfLoaderApi:
         with tempfile.TemporaryDirectory(prefix="wml-", dir=self.data_dir) as tmp:
             stage = Path(tmp)
             job = stage / "job.json"
-            job.write_text(json.dumps(dict(tools=str(tools), utoc=str(toc), mods=list(map(str, mods)))), encoding="utf-8")
+            job.write_text(json.dumps(dict(tools=str(tools), utoc=str(toc), mods=list(map(str, mods)), lang=self.get_shared_lang()["lang"])), encoding="utf-8")
             env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
             real_exe = _get_real_executable()
             if packaged:
@@ -2122,7 +2594,7 @@ class WolfLoaderApi:
                                 True,
                                 scaled,
                                 str(ev.get("phase") or "wolfmedia"),
-                                str(ev.get("message") or "Budowanie nakładki WolfMedia..."),
+                                str(ev.get("message") or self._tr('Budowanie nakładki WolfMedia...', 'Building the WolfMedia overlay...')),
                                 str(ev.get("detail") or ""),
                                 int(ev.get("current") or 0),
                                 int(ev.get("total") or 0),
@@ -2138,28 +2610,37 @@ class WolfLoaderApi:
             info=json.loads((stage/"result.json").read_text("utf-8"))
             if not (info["audio"] or info["textures"] or info.get("movies") or info.get("texts")):
                 if any(m["manifest"].get("audio") for m in active):
-                    raise ValueError("Brak zgodnych nazw SoundWave: "+", ".join(info["skipped"][:4]))
+                    raise ValueError(self._tr('Brak zgodnych nazw SoundWave: ', 'No matching SoundWave names: ')+", ".join(info["skipped"][:4]))
                 self._sync_media(w64, [])
                 return info
-            self._set_deploy_progress(True, 79, "install_overlay", "Zapisywanie i weryfikacja sum kontrolnych WolfMedia_9_P w ~mods...")
+            self._set_deploy_progress(True, 79, "install_overlay", self._tr('Zapisywanie i weryfikacja sum kontrolnych WolfMedia_9_P w ~mods...',
+                'Writing and verifying WolfMedia_9_P checksums in ~mods...'))
             info.update(signature=stamp,files={n:digest(stage/n) for n in filenames})
             (stage/marker.name).write_text(json.dumps(info,indent=2),encoding="utf-8")
             dest.mkdir(parents=True,exist_ok=True)
-            saved, installed = [], []
-            try:
-                for name in [*reversed(filenames),marker.name]:
-                    if (dest/name).exists():
-                        (dest/name).replace(stage/("old-"+name))
-                        saved.append(name)
-                for name in [*filenames,marker.name]:
-                    (stage/name).replace(dest/name)
-                    installed.append(name)
-            except Exception:
-                for name in reversed(installed):
-                    (dest/name).unlink(missing_ok=True)
-                for name in reversed(saved):
-                    (stage/("old-"+name)).replace(dest/name)
-                raise
+            # Keep worker scratch files outside the game. Stage only the verified
+            # outputs beside the live files so install and rollback stay local.
+            with tempfile.TemporaryDirectory(prefix=".wml-", dir=dest) as tmp_install:
+                local = Path(tmp_install)
+                for name in [*filenames, marker.name]:
+                    _move_replace(stage / name, local / name)
+                    if name in filenames and digest(local / name) != info["files"][name]:
+                        raise OSError(self._tr(f"Niezgodna suma kontrolna WolfMedia: {name}", f"WolfMedia checksum mismatch: {name}"))
+                saved, installed = [], []
+                try:
+                    for name in [*reversed(filenames), marker.name]:
+                        if (dest / name).exists():
+                            _move_replace(dest / name, local / ("old-" + name))
+                            saved.append(name)
+                    for name in [*filenames, marker.name]:
+                        _move_replace(local / name, dest / name)
+                        installed.append(name)
+                except Exception:
+                    for name in reversed(installed):
+                        (dest / name).unlink(missing_ok=True)
+                    for name in reversed(saved):
+                        _move_replace(local / ("old-" + name), dest / name)
+                    raise
             return info
 
 
@@ -2197,15 +2678,16 @@ class WolfLoaderApi:
     def _deploy_locked(self, game_dir, runtime_main_lua):
         w64 = resolve_win64_dir(game_dir or self._state.get("gameDir", ""))
         if not w64 or not w64.exists():
-            return self._build_state_payload(False, "Wskaż najpierw poprawny folder gry w Środowisku gry.")
+            return self._build_state_payload(False, self._tr('Wskaż najpierw poprawny folder gry w Środowisku gry.',
+                'Select a valid game folder in Game Environment first.'))
 
-        self._set_deploy_progress(True, 1, "start", "Przygotowywanie wdrażania aktywnych paczek...")
+        self._set_deploy_progress(True, 1, "start", self._tr('Przygotowywanie wdrażania aktywnych paczek...', 'Preparing to deploy active packages...'))
         try:
             mods = self._scan_library_mods()
             active = [m for m in sorted(mods, key=lambda x: x["order"]) if m["enabled"]]
 
             media = self._sync_media(w64,active)
-            self._set_deploy_progress(True, 81, "clean", "Czyszczenie poprzednich plików WolfRuntime...")
+            self._set_deploy_progress(True, 81, "clean", self._tr('Czyszczenie poprzednich plików WolfRuntime...', 'Cleaning up previous WolfRuntime files...'))
             self._clean_deployed_files(w64)
 
             rt_dir = w64 / "ue4ss" / "Mods" / "WolfRuntime"
@@ -2235,7 +2717,7 @@ class WolfLoaderApi:
                 (rt_dir / "Scripts" / "main.lua").write_text(runtime_main_lua, encoding="utf-8")
 
             if not (rt_dir / "Scripts" / "main.lua").is_file():
-                raise RuntimeError("Brak skryptu WolfRuntime.")
+                raise RuntimeError(self._tr('Brak skryptu WolfRuntime.', 'WolfRuntime script is missing.'))
             rules = self._state.get("runtimeRules") or default_runtime_rules()
             (rt_dir / "runtime_rules.json").write_text(json.dumps(rules, indent=2), encoding="utf-8")
             write_lua_table_file(rt_dir / "runtime_rules.lua", rules, f"Generated by Wolf Mod Loader ({BUILD_SIG})")
@@ -2279,7 +2761,7 @@ class WolfLoaderApi:
                     True,
                     82,
                     "copy_runtime",
-                    f"Kopiowanie plików do WolfRuntime (0 / {total_runtime_files})...",
+                    self._tr('Kopiowanie plików do WolfRuntime (0 / {})...', 'Copying files to WolfRuntime (0 / {})...').format(total_runtime_files),
                     "",
                     0,
                     total_runtime_files,
@@ -2376,7 +2858,7 @@ class WolfLoaderApi:
                                 if not fname or Path(fname).suffix.lower() not in (".pak", ".utoc", ".ucas"):
                                     continue
                                 if fname.lower().startswith("wolfmedia_9_p."):
-                                    raise ValueError("Zastrzeżona nazwa WolfMedia_9_P")
+                                    raise ValueError(self._tr('Zastrzeżona nazwa WolfMedia_9_P', 'WolfMedia_9_P is a reserved name.'))
                                 tilde_mods.mkdir(parents=True, exist_ok=True)
                                 dst = tilde_mods / fname
                                 with zf.open(member, "r") as sf, open(dst, "wb") as df:
@@ -2398,7 +2880,7 @@ class WolfLoaderApi:
                                         True,
                                         pct_copy,
                                         "copy_runtime",
-                                        f"Kopiowanie plików do WolfRuntime ({extracted_files} / {total_runtime_files})...",
+                                        self._tr('Kopiowanie plików do WolfRuntime ({} / {})...', 'Copying files to WolfRuntime ({} / {})...').format(extracted_files, total_runtime_files),
                                         copied_name,
                                         extracted_files,
                                         total_runtime_files,
@@ -2406,10 +2888,12 @@ class WolfLoaderApi:
                 except zipfile.BadZipFile:
                     return self._build_state_payload(
                         False,
-                        f"Uszkodzona paczka .wolfmod: „{pkg.name}”. Usuń ją z biblioteki i wygeneruj ponownie.",
+                        self._tr('Uszkodzona paczka .wolfmod: „{}”. Usuń ją z biblioteki i wygeneruj ponownie.',
+                            'Corrupt .wolfmod package “{}”. Remove it from the library and rebuild it.').format(pkg.name),
                     )
 
-            self._set_deploy_progress(True, 97, "finalize", "Zapisywanie manifestu WolfRuntime i konfiguracji mods.txt...")
+            self._set_deploy_progress(True, 97, "finalize", self._tr('Zapisywanie manifestu WolfRuntime i konfiguracji mods.txt...',
+                'Saving the WolfRuntime manifest and mods.txt...'))
             active_manifest = {
                 "gameMode": final_game_mode,
                 "hideFlipbooks": final_hide_flipbooks,
@@ -2469,40 +2953,45 @@ class WolfLoaderApi:
             ue4ss_warn = (
                 ""
                 if has_ue4ss_installed(w64)
-                else " UWAGA: brak bibliotek UE4SS (dwmapi.dll + UE4SS.dll) w Binaries\\Win64 — mody nie załadują się w grze!"
+                else self._tr(' UWAGA: brak bibliotek UE4SS (dwmapi.dll + UE4SS.dll) w Binaries\\Win64 — mody nie załadują się w grze!',
+                    ' Warning: UE4SS libraries (dwmapi.dll and UE4SS.dll) are missing from Binaries\\Win64. Mods will not load in the game!')
             )
             text_parts: list[str] = []
             if media.get("texts", 0) > 0:
-                text_parts.append(f"PAK .locres: {media.get('texts', 0)} plików ({media.get('textOverrides', 0)} wpisów)")
+                text_parts.append(self._tr('PAK .locres: {} plików ({} wpisów)', 'PAK .locres: {} files ({} entries)').format(media.get('texts', 0), media.get('textOverrides', 0)))
             if runtime_text_exact or runtime_text_rules:
-                text_parts.append(f"UE4SS teksty na żywo: {len(runtime_text_exact)} kwestii, {len(runtime_text_rules)} reguł")
+                text_parts.append(self._tr('UE4SS teksty na żywo: {} kwestii, {} reguł', 'Live UE4SS text: {} lines, {} rules').format(len(runtime_text_exact), len(runtime_text_rules)))
             text_summary = f", {', '.join(text_parts)}" if text_parts else ""
             if len(active) == 0:
-                lang = self.get_shared_lang().get("lang", "en")
                 if len(mods) == 0:
-                    empty_msg = (
-                        f"Brak aktywnych modów (wdrożono 0 paczek) - Twoja Biblioteka jest pusta. Dodaj najpierw plik .wolfmod, zaznacz go i kliknij „Zastosuj mody”.{ue4ss_warn}"
-                        if lang == "pl"
-                        else f"No active mods (0 packages deployed) - your Library is empty. Add a .wolfmod file first, enable it, and click 'Deploy Mods'.{ue4ss_warn}"
+                    empty_msg = self._tr(
+                        f"Brak aktywnych modów (wdrożono 0 paczek) - Twoja Biblioteka jest pusta. Dodaj najpierw plik .wolfmod, zaznacz go i kliknij „Zastosuj mody”.{ue4ss_warn}",
+                        f"No active mods (0 packages deployed) - your Library is empty. Add a .wolfmod file first, enable it, and click 'Deploy Mods'.{ue4ss_warn}"
                     )
                 else:
-                    empty_msg = (
-                        f"Brak aktywnych modów (wdrożono 0 paczek) - zaznacz co najmniej jedną paczkę .wolfmod w Bibliotece, a następnie kliknij „Zastosuj mody”.{ue4ss_warn}"
-                        if lang == "pl"
-                        else f"No active mods selected (0 packages deployed) - check at least one .wolfmod package in Library, then click 'Deploy Mods'.{ue4ss_warn}"
+                    empty_msg = self._tr(
+                        f"Brak aktywnych modów (wdrożono 0 paczek) - zaznacz co najmniej jedną paczkę .wolfmod w Bibliotece, a następnie kliknij „Zastosuj mody”.{ue4ss_warn}",
+                        f"No active mods selected (0 packages deployed) - check at least one .wolfmod package in Library, then click 'Deploy Mods'.{ue4ss_warn}"
                     )
                 return self._build_state_payload(True, empty_msg)
+            paks_summary = (
+                self._tr(', ~mods: {}', ', ~mods: {}').format(len(deployed_paks))
+                if deployed_paks
+                else ""
+            )
             return self._build_state_payload(
                 True,
-                f"Wdrożono {len(active)} paczek ({movies_count} MP4, PAK: {media.get('movies',0)} MP4{text_summary}, IoStore: {media['textures']} tekstur, {media['audio']} dźwięków, powtórzenia: {media['duplicates']}).{ue4ss_warn}" + (f" Poza IoStore: {len(media['skipped'])} ({', '.join(media['skipped'][:3])})." if media["skipped"] else "") + "",
+                self._tr('Wdrożono {} paczek ({} MP4, PAK: {} MP4{}{}, IoStore: {} tekstur, {} dźwięków, powtórzenia: {}).{}',
+                    'Deployed {} packages ({} MP4, PAK: {} MP4{}{}, IoStore: {} textures, {} audio files, duplicates: {}).{}').format(len(active), movies_count, media.get('movies', 0), text_summary, paks_summary, media['textures'], media['audio'], media['duplicates'], ue4ss_warn) + (self._tr(' Poza IoStore: {} ({}).', ' Outside IoStore: {} ({}).').format(len(media['skipped']), ', '.join(media['skipped'][:3])) if media["skipped"] else ""),
             )
         except PermissionError:
             return self._build_state_payload(
                 False,
-                "Brak uprawnień do zapisu w folderze gry (zamknij grę przed wdrożeniem modów lub uruchom Loader z uprawnieniami zapisu).",
+                self._tr('Brak uprawnień do zapisu w folderze gry (zamknij grę przed wdrożeniem modów lub uruchom Loader z uprawnieniami zapisu).',
+                    'Cannot write to the game folder. Close the game and check folder permissions.'),
             )
         except Exception as exc:
-            return self._build_state_payload(False, f"Błąd wdrażania paczek: {exc}")
+            return self._build_state_payload(False, self._tr('Błąd wdrażania paczek: {}', 'Package deployment failed: {}').format(exc))
         finally:
             self._set_deploy_progress(False, 100, "done", "")
 
@@ -2513,11 +3002,14 @@ class WolfLoaderApi:
     def _restore_locked(self, game_dir):
         w64 = resolve_win64_dir(game_dir or self._state.get("gameDir", ""))
         if not w64 or not w64.exists():
-            return self._build_state_payload(False, "Wskaż folder gry, aby przywrócić oryginał (Vanilla).")
-        self._set_deploy_progress(True, 20, "vanilla", "Usuwanie nakładki WolfMedia i wdrożonych plików modów...")
+            return self._build_state_payload(False, self._tr('Wskaż folder gry, aby przywrócić oryginał (Vanilla).',
+                'Select the game folder to restore the original game.'))
+        self._set_deploy_progress(True, 20, "vanilla", self._tr('Usuwanie nakładki WolfMedia i wdrożonych plików modów...',
+            'Removing the WolfMedia overlay and deployed mod files...'))
         try:
             self._sync_media(w64,[])
-            self._set_deploy_progress(True, 65, "vanilla", "Czyszczenie plików WolfRuntime i przywracanie mods.txt...")
+            self._set_deploy_progress(True, 65, "vanilla", self._tr('Czyszczenie plików WolfRuntime i przywracanie mods.txt...',
+                'Cleaning up WolfRuntime and restoring mods.txt...'))
             self._clean_deployed_files(w64)
             rt_dir = w64 / "ue4ss" / "Mods" / "WolfRuntime"
             en_file = rt_dir / "enabled.txt"
@@ -2534,17 +3026,19 @@ class WolfLoaderApi:
             self._save_config()
             return self._build_state_payload(
                 True,
-                "Przywrócono czystą grę (Vanilla). Usunięto pliki WolfRuntime oraz wdrożone ~mods — bazowe pliki gry pozostały nietknięte.",
+                self._tr('Przywrócono czystą grę (Vanilla). Usunięto pliki WolfRuntime oraz wdrożone ~mods — bazowe pliki gry pozostały nietknięte.',
+                    'Restored vanilla mode. Removed deployed WolfRuntime and ~mods files. Base game files are unchanged.'),
             )
         except Exception as exc:
-            return self._build_state_payload(False, f"Błąd przywracania Vanilla: {exc}")
+            return self._build_state_payload(False, self._tr('Błąd przywracania Vanilla: {}', 'Could not restore vanilla mode: {}').format(exc))
         finally:
             self._set_deploy_progress(False, 100, "done", "")
 
     def launch_game(self, game_dir: str = "", deploy_first: bool = True, runtime_main_lua: str = ""):
         w64 = resolve_win64_dir(game_dir or self._state.get("gameDir", ""))
         if not w64 or not w64.exists():
-            return {"ok": False, "message": "Nie wskazano folderu gry. Ustaw go w zakładce Środowisko gry."}
+            return {"ok": False, "message": self._tr('Nie wskazano folderu gry. Ustaw go w zakładce Środowisko gry.',
+                'Set the game folder in Game Environment first.')}
 
         state = None
         skipped_deploy = False
@@ -2557,7 +3051,7 @@ class WolfLoaderApi:
             else:
                 state = self.deploy_active_mods(str(w64), runtime_main_lua)
                 if not state.get("ok"):
-                    return {"ok": False, "message": state.get("message", "Błąd wdrażania."), "state": state}
+                    return {"ok": False, "message": state.get("message", self._tr('Błąd wdrażania.', 'Deployment failed.')), "state": state}
                 auto_deployed = True
 
         env_info, _ = self._inspect_game_env(str(w64))
@@ -2565,32 +3059,36 @@ class WolfLoaderApi:
         if not exe_str or not Path(exe_str).is_file():
             return {
                 "ok": False,
-                "message": f"Nie znaleziono pliku uruchomieniowego (.exe) w folderze gry ani w {w64}.",
+                "message": self._tr('Nie znaleziono pliku uruchomieniowego (.exe) w folderze gry ani w {}.',
+                    'Game executable not found in the game folder or {}.').format(w64),
                 "state": state or self._build_state_payload(False, ""),
             }
         try:
             subprocess.Popen([exe_str], cwd=str(Path(exe_str).parent))
             if skipped_deploy:
-                launch_msg = f"Mody są już wdrożone i aktualne — uruchomiono grę od razu: {Path(exe_str).name}"
+                launch_msg = self._tr('Mody są już wdrożone i aktualne — uruchomiono grę od razu: {}',
+                    'Mods are up to date. Launched the game directly: {}').format(Path(exe_str).name)
             elif auto_deployed:
-                launch_msg = f"Automatycznie wdrożono wybrane mody i uruchomiono grę: {Path(exe_str).name}"
+                launch_msg = self._tr('Automatycznie wdrożono wybrane mody i uruchomiono grę: {}',
+                    'Deployed the selected mods and launched the game: {}').format(Path(exe_str).name)
             else:
-                launch_msg = f"Uruchomiono bezpośrednio (bez wymogu Steama): {Path(exe_str).name}"
+                launch_msg = self._tr('Uruchomiono bezpośrednio (bez wymogu Steama): {}',
+                    'Launched directly without requiring Steam: {}').format(Path(exe_str).name)
             return {
                 "ok": True,
                 "message": launch_msg,
                 "state": state or self._build_state_payload(True, ""),
             }
         except Exception as exc:
-            return {"ok": False, "message": f"Nie udało się uruchomić gry: {exc}"}
+            return {"ok": False, "message": self._tr('Nie udało się uruchomić gry: {}', 'Could not launch the game: {}').format(exc)}
 
     def open_in_explorer(self, target_path: str):
         clean = _clean_pasted_path(target_path)
         if not clean:
-            return {"ok": False, "message": "Brak ścieżki."}
+            return {"ok": False, "message": self._tr('Brak ścieżki.', 'No path supplied.')}
         p = Path(clean)
         if not p.exists():
-            return {"ok": False, "message": f"Ścieżka nie istnieje: {clean}"}
+            return {"ok": False, "message": self._tr('Ścieżka nie istnieje: {}', 'Path does not exist: {}').format(clean)}
         try:
             if os.name == "nt":
                 if p.is_file():
@@ -2749,6 +3247,8 @@ def _hook_winforms_dark_events(window):
 _ICON_SMALL = None
 _ICON_BIG = None
 _DARK_BRUSH = None
+_WINFORMS_STYLE_APPLIED = False
+_ICON_APPLIED_HWNDS: set[int] = set()
 
 
 def _find_icon_path() -> Path | None:
@@ -2766,6 +3266,8 @@ def _find_icon_path() -> Path | None:
 
 def _apply_windows_icon(hwnd: int):
     global _ICON_SMALL, _ICON_BIG
+    if not hwnd or hwnd in _ICON_APPLIED_HWNDS:
+        return
     icon_path = _find_icon_path()
     if not icon_path:
         return
@@ -2812,15 +3314,20 @@ def _apply_windows_icon(hwnd: int):
                 set_cls(hwnd, -14, _ICON_BIG)
             if _ICON_SMALL:
                 set_cls(hwnd, -34, _ICON_SMALL)
+        _ICON_APPLIED_HWNDS.add(hwnd)
     except Exception:
         pass
 
 
 def _sync_winforms_backcolor(window):
+    global _WINFORMS_STYLE_APPLIED
+    if _WINFORMS_STYLE_APPLIED:
+        return
     try:
         native = getattr(window, "native", None)
         if native is None:
             return
+        _WINFORMS_STYLE_APPLIED = True
         from System.Drawing import Color, Icon  # type: ignore
 
         dark_col = Color.FromArgb(18, 13, 10)
@@ -2832,7 +3339,6 @@ def _sync_winforms_backcolor(window):
                 try:
                     native.Icon = Icon(str(icon_path))
                     native.ShowIcon = True
-                    native.ShowInTaskbar = True
                 except Exception:
                     pass
 
@@ -2914,15 +3420,8 @@ def _apply_dwm_on_hwnd(hwnd: int, pulse_frame: bool = True):
         if is_fg:
             user32.SendMessageW(hwnd, 0x0086, 0, 0)
             user32.SendMessageW(hwnd, 0x0086, 1, 0)
-        else:
-            user32.SendMessageW(hwnd, 0x0086, 1, 0)
-            user32.SendMessageW(hwnd, 0x0086, 0, 0)
     user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x0027)
-    user32.RedrawWindow(hwnd, None, None, 0x0581)
-    try:
-        dwmapi.DwmFlush()
-    except Exception:
-        pass
+    user32.RedrawWindow(hwnd, None, None, 0x0401)
 
 
 def apply_windows_dwm_theme(window=None, pulse_frame: bool = True):
@@ -2968,11 +3467,11 @@ def _show_error_box(title: str, text: str):
 
 
 _OFFICIAL_INTEGRITY_HASHES = {
-    "WolfMedia.py": "37b24204928780fa5e8eef211ee3f6a39f3c5d0b6a150692206417f026fa88cf",
+    "WolfMedia.py": "a9df1d2eafcf3aa745a585c88297ccb3299f84df2ecd45cee0101c7e03e7b15e",
     "WolfRuntime_main.lua": "d9a561ab808053fa2fff0c242700a0c7734bdb70be65747ac68f8071c247cfbb",
-    "ui_dist/index.html": "e437a9944b033637c13eef6bc307439e80d514b65fd0649296a4d5ec1aae8d26",
-    "ui_dist/assets/index-BGh5pZPM.js": "352242a72c22ab7ea58235a9afff94a27e68dbd0ccccd0015207e6a03b4bde66",
-    "ui_dist/assets/index-zAgTD-yr.css": "89d37d5af5c2c9e51dc13cc1e6dc8008c6399352dc452253de0720169d287869",
+    "ui_dist/index.html": "75a984918030b3357a5225a64b5e193a6a2907b1b162d011beb51a3b722553c3",
+    "ui_dist/assets/index-DgttNs1X.js": "a038c935cf33c8ae9771bf142f797747a1cd68acb9fea4f5c579d64195b51941",
+    "ui_dist/assets/index-yKhu_zo8.css": "de0491b6851f2e4394b1372180564fef93a7a116dfa3938b0b0b5066a39c6abf",
 }
 
 
@@ -3039,8 +3538,9 @@ def main():
     ui_index = next((p for p in ui_candidates if p.exists()), ui_candidates[0])
     if not ui_index.exists():
         _show_error_box(
-            "Brak folderu ui_dist",
-            f"Nie znaleziono interfejsu aplikacji pod ścieżką:\n{ui_index}\nUpewnij się, że folder Data\\ui_dist znajduje się obok WolfLoader.exe.",
+            _tr('Brak folderu ui_dist', 'Missing ui_dist folder'),
+            _tr('Nie znaleziono interfejsu aplikacji pod ścieżką:\n{}\nUpewnij się, że folder Data\\ui_dist znajduje się obok WolfLoader.exe.',
+                'Interface not found at:\n{}\nCheck that Data\\ui_dist is next to WolfLoader.exe.').format(ui_index),
         )
         sys.exit(1)
 
@@ -3078,16 +3578,9 @@ def main():
             window.maximize()
         except Exception:
             pass
-        if os.name == "nt":
-            try:
-                hwnd = _find_window_hwnd(window)
-                if hwnd:
-                    ctypes.windll.user32.ShowWindow(hwnd, 3)
-            except Exception:
-                pass
 
         def _post_show_sync():
-            for delay in (0.04, 0.22, 0.65, 1.45, 2.50):
+            for delay in (0.06, 0.35):
                 time.sleep(delay)
                 apply_windows_dwm_theme(window, pulse_frame=True)
 
@@ -3122,8 +3615,9 @@ def main():
             webview.start(on_started, http_server=True)
         except Exception as exc2:
             _show_error_box(
-                "Błąd uruchomienia WebView2",
-                f"Nie udało się otworzyć interfejsu Edge WebView2:\n{exc}\n{exc2}\n\nZainstaluj Microsoft Edge WebView2 Runtime i uruchom ponownie.",
+                _tr('Błąd uruchomienia WebView2', 'WebView2 startup error'),
+                _tr('Nie udało się otworzyć interfejsu Edge WebView2:\n{}\n{}\n\nZainstaluj Microsoft Edge WebView2 Runtime i uruchom ponownie.',
+                    'Could not open Edge WebView2:\n{}\n{}\n\nInstall the Microsoft Edge WebView2 Runtime and restart the app.').format(exc, exc2),
             )
             sys.exit(1)
 

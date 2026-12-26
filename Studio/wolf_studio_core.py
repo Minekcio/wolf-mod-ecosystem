@@ -384,6 +384,17 @@ def _is_packaged_runtime() -> bool:
     return os.environ.get("WOLF_STUDIO_PACKAGED") == "1"
 
 
+def _tr(pl_text: str, en_text: str) -> str:
+    """Translate errors from helpers which also run outside the desktop API."""
+    cfg = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "WolfModEcosystem/config.json"
+    try:
+        if json.loads(cfg.read_text("utf-8")).get("lang", "").lower() == "pl":
+            return pl_text
+    except (OSError, ValueError, AttributeError):
+        pass
+    return en_text
+
+
 def get_app_dir() -> Path:
     if _is_packaged_runtime():
         return Path(sys.executable).resolve().parent
@@ -471,31 +482,86 @@ def has_ue4ss_installed(w64: Path | None) -> bool:
     return has_proxy and has_core
 
 
+def _steam_common_dirs():
+    """Read current and legacy Steam library entries without scanning drives."""
+    roots = [Path(os.environ.get("ProgramFiles(x86)", "C:/Program Files (x86)")) / "Steam"]
+    try:
+        import winreg
+        for hive, subkey, valname in (
+            (winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath"),
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath"),
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Valve\Steam", "InstallPath"),
+        ):
+            try:
+                with winreg.OpenKey(hive, subkey) as key:
+                    val = str(winreg.QueryValueEx(key, valname)[0] or "").strip()
+                    if val:
+                        roots.insert(0, Path(val))
+            except OSError:
+                continue
+    except (ImportError, OSError):
+        pass
+    libraries = list(roots)
+    for root in roots:
+        for folder in ("steamapps", "config"):
+            try:
+                vdf = (root / folder / "libraryfolders.vdf").read_text("utf-8-sig", errors="replace")
+            except OSError:
+                continue
+            for raw in re.findall(r'"(?:path|\d+)"\s*"([^"]+)"', vdf, re.I):
+                candidate = Path(raw.replace("\\\\", "\\"))
+                if candidate.is_absolute():
+                    libraries.append(candidate)
+    libraries.extend(Path(f"{drive}:/SteamLibrary") for drive in "CDE")
+    seen: set[str] = set()
+    common_dirs: list[Path] = []
+    for lib in libraries:
+        key = os.path.normcase(os.path.normpath(str(lib)))
+        if key not in seen:
+            seen.add(key)
+            common_dirs.append(lib / "steamapps/common")
+    return common_dirs
+
+
+def _is_valid_game_win64(w64: Path | None) -> bool:
+    if not w64 or not w64.is_dir():
+        return False
+    if w64.name.lower() == "win64" and w64.parent.name.lower() == "binaries":
+        if any(w64.glob("*-Win64-Shipping.exe")):
+            return True
+        if (w64.parent.parent / "Content" / "Paks").is_dir():
+            return True
+    return False
+
+
 def auto_detect_game_dir() -> str | None:
     try:
-        folder_names = [
-            "PUKEY GODDESS SHOT TRICK Demo",
-            "PUKEY_GODDESS_SHOT_TRICK_Demo",
+        full_names = (
             "PUKEY GODDESS SHOT TRICK",
             "PUKEY_GODDESS_SHOT_TRICK",
             "Drunken Goddess Reflux",
-        ]
+        )
+        demo_names = (
+            "PUKEY GODDESS SHOT TRICK Demo",
+            "PUKEY_GODDESS_SHOT_TRICK_Demo",
+            "Drunken Goddess Reflux Demo",
+        )
         roots = [
-            Path("C:/Program Files (x86)/Steam/steamapps/common"),
-            Path("C:/SteamLibrary/steamapps/common"),
-            Path("D:/SteamLibrary/steamapps/common"),
-            Path("E:/SteamLibrary/steamapps/common"),
+            *_steam_common_dirs(),
+            Path("C:/Games"),
             Path("D:/Games"),
+            Path("E:/Games"),
         ]
-        for root in roots:
-            if not root.exists():
-                continue
-            for name in folder_names:
-                cand = root / name
-                if cand.exists():
-                    resolved = resolve_win64_dir(str(cand))
-                    if resolved and resolved.exists():
-                        return str(resolved)
+        for group in (full_names, demo_names):
+            for root in roots:
+                if not root.exists():
+                    continue
+                for name in group:
+                    cand = root / name
+                    if cand.exists():
+                        resolved = resolve_win64_dir(str(cand))
+                        if _is_valid_game_win64(resolved):
+                            return str(resolved)
     except Exception:
         pass
     return None
@@ -601,8 +667,8 @@ def run_ffmpeg(
     ff = find_ffmpeg()
     if not ff:
         return False, (
-            "Nie znaleziono ffmpeg.exe! Zainstaluj FFmpeg (winget install Gyan.FFmpeg) "
-            "albo wrzuć plik ffmpeg.exe obok WolfStudio.exe."
+            _tr('Nie znaleziono ffmpeg.exe! Zainstaluj FFmpeg (winget install Gyan.FFmpeg) albo wrzuć plik ffmpeg.exe obok WolfStudio.exe.',
+                'ffmpeg.exe not found. Install FFmpeg (winget install Gyan.FFmpeg) or put ffmpeg.exe next to WolfStudio.exe.')
         )
     if cancel_event and cancel_event.is_set():
         return False, "CANCELLED"
@@ -634,7 +700,7 @@ def run_ffmpeg(
         if cancel_event and cancel_event.is_set():
             return False, "CANCELLED"
         if proc.returncode != 0:
-            return False, (err or "").strip() or "Nieznany błąd FFmpeg"
+            return False, (err or "").strip() or _tr('Nieznany błąd FFmpeg', 'Unknown FFmpeg error')
         return True, "OK"
     finally:
         if register_proc:
@@ -989,7 +1055,8 @@ def convert_to_game_mp4(
             img_exts = {".png", ".jpg", ".jpeg", ".webp"}
             frames = sorted([p for p in src_path.iterdir() if p.is_file() and p.suffix.lower() in img_exts])
             if not frames and not frame_map.exists():
-                return False, f"Brak plików graficznych (PNG/JPG/JPEG/WebP) w folderze: {src_path}"
+                return False, _tr('Brak plików graficznych (PNG/JPG/JPEG/WebP) w folderze: {}',
+                    'No images (PNG/JPG/JPEG/WebP) in folder: {}').format(src_path)
 
             entries: list[tuple[Path, int]] = []
             if frame_map.exists():
@@ -999,7 +1066,7 @@ def convert_to_game_mp4(
                     out_fps = map_fps
                     timeline = manifest.get("timeline", [])
                     if not timeline:
-                        return False, f"Pusta oś czasu w {frame_map}"
+                        return False, _tr('Pusta oś czasu w {}', 'Empty timeline in {}').format(frame_map)
                     unique_declared = {str(item.get("file", "")).lower() for item in timeline if item.get("file")}
                     single_fallback = len(unique_declared) <= 1
                     exact_frames = sum(max(1, int(item.get("hold", 1))) for item in timeline)
@@ -1010,11 +1077,12 @@ def convert_to_game_mp4(
                             allow_single_fallback=single_fallback,
                         )
                         if not img_path or not img_path.exists():
-                            return False, f"Brak zadeklarowanej klatki (PNG/JPG/JPEG/WebP): {src_path / item['file']}"
+                            return False, _tr('Brak zadeklarowanej klatki (PNG/JPG/JPEG/WebP): {}',
+                                'Missing frame (PNG/JPG/JPEG/WebP): {}').format(src_path / item['file'])
                         hold_n = max(1, int(item.get("hold", 1)))
                         entries.append((img_path, hold_n))
                 except Exception as exc:
-                    return False, f"Błąd odczytu frame_map.json: {exc}"
+                    return False, _tr('Błąd odczytu frame_map.json: {}', 'Could not read frame_map.json: {}').format(exc)
             else:
                 exact_frames = len(frames)
                 for fr in frames:
@@ -1067,7 +1135,7 @@ def convert_to_game_mp4(
                         register_proc=register_proc,
                     )
                     if not ok_n:
-                        return False, f"Błąd normalizacji klatki {u_path.name}: {msg_n}"
+                        return False, _tr('Błąd normalizacji klatki {}: {}', 'Could not normalize frame {}: {}').format(u_path.name, msg_n)
                     resolved_map[u_path] = norm_png
 
             temp_concat = dst_mp4.with_suffix(".concat.txt")
@@ -1169,11 +1237,11 @@ class DesktopApi:
         if was_running:
             self._set_task(
                 running=False,
-                message="Przerwano zadanie na żądanie użytkownika.",
+                message=self._tr('Przerwano zadanie na żądanie użytkownika.', 'Task canceled by user.'),
                 error=None,
             )
-            self._append_log("[STOP] Przerwano przez użytkownika.")
-        return {"ok": True, "message": "Wysłano sygnał zatrzymania zadania."}
+            self._append_log(self._tr('[STOP] Przerwano przez użytkownika.', '[STOP] Canceled by user.'))
+        return {"ok": True, "message": self._tr('Wysłano sygnał zatrzymania zadania.', 'Stop requested.')}
 
     def attach_window(self, window, reveal_cb=None):
         self._window = window
@@ -1201,6 +1269,9 @@ class DesktopApi:
         except Exception:
             pass
         return {"ok": True, "lang": "en"}
+
+    def _tr(self, pl_text: str, en_text: str) -> str:
+        return pl_text if self.get_shared_lang().get("lang", "en") == "pl" else en_text
 
     def set_shared_lang(self, lang: str = "en"):
         clean = "pl" if str(lang).strip().lower() == "pl" else "en"
@@ -1351,7 +1422,7 @@ class DesktopApi:
         with self._pkg_progress_lock:
             return dict(self._pkg_progress)
 
-    def pick_folder(self, title: str = "Wybierz folder", initial_dir: str = ""):
+    def pick_folder(self, title: str = "", initial_dir: str = ""):
         if not self._window:
             return None
         init = str(initial_dir or "").strip()
@@ -1367,9 +1438,10 @@ class DesktopApi:
             return None
         return str(res[0]) if isinstance(res, (list, tuple)) else str(res)
 
-    def pick_file(self, title: str = "Wybierz plik", filter_desc: str = "Pliki", extensions: str = "*.*"):
+    def pick_file(self, title: str = "", filter_desc: str = "", extensions: str = "*.*"):
         if not self._window:
             return None
+        filter_desc = filter_desc or self._tr("Pliki", "Files")
         # pywebview on Windows validates each pattern strictly as `*.ext` or `*.*` (prefixes like `foo*.dll` raise ValueError)
         raw_parts = [p.strip() for p in str(extensions or "*.*").split(";") if p.strip()]
         valid_parts: list[str] = []
@@ -1384,7 +1456,7 @@ class DesktopApi:
                     if norm not in valid_parts:
                         valid_parts.append(norm)
         clean_ext = ";".join(valid_parts) if valid_parts else "*.*"
-        ft = (f"{filter_desc} ({clean_ext})", "Wszystkie pliki (*.*)") if clean_ext != "*.*" else ("Wszystkie pliki (*.*)",)
+        ft = (f"{filter_desc} ({clean_ext})", self._tr('Wszystkie pliki (*.*)', 'All files (*.*)')) if clean_ext != "*.*" else (self._tr('Wszystkie pliki (*.*)', 'All files (*.*)'),)
         try:
             res = self._window.create_file_dialog(_dialog_enum("OPEN"), allow_multiple=False, file_types=ft)
         except Exception:
@@ -1396,10 +1468,10 @@ class DesktopApi:
     def open_in_explorer(self, target_path: str):
         clean = _clean_pasted_path(target_path)
         if not clean:
-            return {"ok": False, "message": "Brak ścieżki."}
+            return {"ok": False, "message": self._tr('Brak ścieżki.', 'No path supplied.')}
         p = Path(clean)
         if not p.exists():
-            return {"ok": False, "message": f"Ścieżka nie istnieje: {clean}"}
+            return {"ok": False, "message": self._tr('Ścieżka nie istnieje: {}', 'Path does not exist: {}').format(clean)}
         try:
             if os.name == "nt":
                 if p.is_file():
@@ -1415,10 +1487,10 @@ class DesktopApi:
     def get_media_url(self, file_path: str):
         clean = _clean_pasted_path(file_path)
         if not clean:
-            return {"ok": False, "message": "Brak ścieżki."}
+            return {"ok": False, "message": self._tr('Brak ścieżki.', 'No path supplied.')}
         p = Path(clean)
         if not p.exists() or not p.is_file():
-            return {"ok": False, "message": "Plik nie istnieje."}
+            return {"ok": False, "message": self._tr('Plik nie istnieje.', 'File does not exist.')}
         return {"ok": True, "url": MEDIA_SERVER.build_url(p)}
 
     def _mirror_audio_subfolders(self, orig_audio_dir: Path, ready_audio_dir: Path) -> int:
@@ -1499,9 +1571,10 @@ class DesktopApi:
     def create_workspace_folders(self, root_dir: str = ""):
         chosen = _clean_pasted_path(root_dir)
         if not chosen:
-            chosen = self.pick_folder("Wybierz folder główny projektu (utworzy brakujące 01_..10_)") or ""
+            chosen = self.pick_folder(self._tr('Wybierz folder główny projektu (utworzy brakujące 01_..10_)',
+                'Select the project root to create missing folders 01–10.')) or ""
         if not chosen:
-            return {"ok": False, "cancelled": True, "message": "Anulowano wybór folderu."}
+            return {"ok": False, "cancelled": True, "message": self._tr('Anulowano wybór folderu.', 'Folder selection canceled.')}
         try:
             root = Path(chosen)
             root.mkdir(parents=True, exist_ok=True)
@@ -1565,24 +1638,28 @@ class DesktopApi:
                 "readyTextsDir": str(sub_map["readyTextsDir"]),
                 "createdCount": total_new,
                 "message": (
-                    f"Utworzono {total_new} brakujących folderów/podfolderów (01–10) w: {root} (istniejące pliki nietknięte)"
+                    self._tr('Utworzono {} brakujących folderów/podfolderów (01–10) w: {} (istniejące pliki nietknięte)',
+                        'Created {} missing folders (01–10) in {}. Existing files are unchanged.').format(total_new, root)
                     if total_new > 0
-                    else f"Wszystkie foldery 01–10 już istnieją i zostały bezpiecznie podpięte: {root}"
+                    else self._tr('Wszystkie foldery 01–10 już istnieją i zostały bezpiecznie podpięte: {}',
+                        'All project folders 01–10 are connected: {}').format(root)
                 ),
             }
         except PermissionError:
-            return {"ok": False, "message": f"Brak uprawnień do zapisu w folderze: {chosen}. Wybierz inną lokalizację (np. D:\\Mody)."}
+            return {"ok": False, "message": self._tr('Brak uprawnień do zapisu w folderze: {}. Wybierz inną lokalizację (np. D:\\Mody).',
+                'Cannot write to {}. Choose another location (e.g. D:\\Mods).').format(chosen)}
         except OSError as exc:
-            return {"ok": False, "message": f"Nie udało się utworzyć folderów w „{chosen}”: {exc}"}
+            return {"ok": False, "message": self._tr('Nie udało się utworzyć folderów w „{}”: {}', 'Could not create folders in “{}”: {}').format(chosen, exc)}
         except Exception as exc:
-            return {"ok": False, "message": f"Błąd tworzenia folderów: {exc}"}
+            return {"ok": False, "message": self._tr('Błąd tworzenia folderów: {}', 'Could not create folders: {}').format(exc)}
 
     def sync_audio_folder_structure(self, payload: dict):
         """Kopiuje strukturę podfolderów z 06_Audio_Z_Gry do 07_Gotowe_Audio (nigdy nie kasuje ani nie nadpisuje plików)."""
         orig_clean = _clean_pasted_path(payload.get("origAudioDir") or "")
         ready_clean = _clean_pasted_path(payload.get("readyAudioDir") or "")
         if not orig_clean and not ready_clean:
-            return {"ok": False, "message": "Wskaż folder 06_Audio_Z_Gry lub 07_Gotowe_Audio."}
+            return {"ok": False, "message": self._tr('Wskaż folder 06_Audio_Z_Gry lub 07_Gotowe_Audio.',
+                'Select 06_Audio_Z_Gry or 07_Gotowe_Audio.')}
         orig_dir = Path(orig_clean) if orig_clean else Path(ready_clean).parent / "06_Audio_Z_Gry"
         ready_dir = Path(ready_clean) if ready_clean else orig_dir.parent / "07_Gotowe_Audio"
         try:
@@ -1599,20 +1676,23 @@ class DesktopApi:
                 "readyAudioDir": str(ready_dir),
                 "createdCount": created,
                 "message": (
-                    f"Skopiowano strukturę katalogów 06 → 07 (utworzono {created} brakujących podfolderów, istniejące pliki nietknięte)."
+                    self._tr('Skopiowano strukturę katalogów 06 → 07 (utworzono {} brakujących podfolderów, istniejące pliki nietknięte).',
+                        'Copied folder structure 06 → 07. Created {} missing folders. Existing files are unchanged.').format(created)
                     if created > 0
-                    else "Struktura podfolderów w 07_Gotowe_Audio jest już w pełni zsynchronizowana z 06_Audio_Z_Gry."
+                    else self._tr('Struktura podfolderów w 07_Gotowe_Audio jest już w pełni zsynchronizowana z 06_Audio_Z_Gry.',
+                        'Folder 07_Gotowe_Audio is already in sync with 06_Audio_Z_Gry.')
                 ),
             }
         except Exception as exc:
-            return {"ok": False, "message": f"Nie udało się zsynchronizować podfolderów audio: {exc}"}
+            return {"ok": False, "message": self._tr('Nie udało się zsynchronizować podfolderów audio: {}', 'Could not sync audio folders: {}').format(exc)}
 
     def sync_texture_folder_structure(self, payload: dict):
         """Kopiuje strukturę podfolderów z 05_Referencje/Tekstury_2D do 08_Gotowe_Tekstury_2D (nigdy nie kasuje ani nie nadpisuje plików)."""
         orig_clean = _clean_pasted_path(payload.get("origTexturesDir") or "")
         ready_clean = _clean_pasted_path(payload.get("readyTexturesDir") or "")
         if not orig_clean and not ready_clean:
-            return {"ok": False, "message": "Wskaż folder 05_Referencje\\Tekstury_2D lub 08_Gotowe_Tekstury_2D."}
+            return {"ok": False, "message": self._tr('Wskaż folder 05_Referencje\\Tekstury_2D lub 08_Gotowe_Tekstury_2D.',
+                'Select 05_Referencje\\Tekstury_2D or 08_Gotowe_Tekstury_2D.')}
         if orig_clean:
             orig_dir = Path(orig_clean)
             if ready_clean:
@@ -1638,20 +1718,24 @@ class DesktopApi:
                 "readyTexturesDir": str(ready_dir),
                 "createdCount": created,
                 "message": (
-                    f"Skopiowano strukturę katalogów 05 → 08 (utworzono {created} brakujących podfolderów, istniejące pliki nietknięte)."
+                    self._tr('Skopiowano strukturę katalogów 05 → 08 (utworzono {} brakujących podfolderów, istniejące pliki nietknięte).',
+                        'Copied folder structure 05 → 08. Created {} missing folders. Existing files are unchanged.').format(created)
                     if created > 0
-                    else "Struktura podfolderów w 08_Gotowe_Tekstury_2D jest już w pełni zsynchronizowana z 05_Referencje\\Tekstury_2D."
+                    else self._tr('Struktura podfolderów w 08_Gotowe_Tekstury_2D jest już w pełni zsynchronizowana z 05_Referencje\\Tekstury_2D.',
+                        'Folder 08_Gotowe_Tekstury_2D is already in sync with 05_Referencje\\Tekstury_2D.')
                 ),
             }
         except Exception as exc:
-            return {"ok": False, "message": f"Nie udało się zsynchronizować podfolderów tekstur 2D: {exc}"}
+            return {"ok": False, "message": self._tr('Nie udało się zsynchronizować podfolderów tekstur 2D: {}',
+                'Could not sync 2D texture folders: {}').format(exc)}
 
     def sync_text_folder_structure(self, payload: dict):
         """Kopiuje strukturę podfolderów z 09_Teksty_Z_Gry do 10_Gotowe_Teksty (nigdy nie kasuje ani nie nadpisuje plików)."""
         orig_clean = _clean_pasted_path(payload.get("origTextsDir") or "")
         ready_clean = _clean_pasted_path(payload.get("readyTextsDir") or "")
         if not orig_clean and not ready_clean:
-            return {"ok": False, "message": "Wskaż folder 09_Teksty_Z_Gry lub 10_Gotowe_Teksty."}
+            return {"ok": False, "message": self._tr('Wskaż folder 09_Teksty_Z_Gry lub 10_Gotowe_Teksty.',
+                'Select 09_Teksty_Z_Gry or 10_Gotowe_Teksty.')}
         orig_dir = Path(orig_clean) if orig_clean else Path(ready_clean).parent / "09_Teksty_Z_Gry"
         ready_dir = Path(ready_clean) if ready_clean else orig_dir.parent / "10_Gotowe_Teksty"
         try:
@@ -1668,13 +1752,15 @@ class DesktopApi:
                 "readyTextsDir": str(ready_dir),
                 "createdCount": created,
                 "message": (
-                    f"Skopiowano strukturę katalogów 09 → 10 (utworzono {created} brakujących podfolderów, istniejące pliki nietknięte)."
+                    self._tr('Skopiowano strukturę katalogów 09 → 10 (utworzono {} brakujących podfolderów, istniejące pliki nietknięte).',
+                        'Copied folder structure 09 → 10. Created {} missing folders. Existing files are unchanged.').format(created)
                     if created > 0
-                    else "Struktura podfolderów w 10_Gotowe_Teksty jest już w pełni zsynchronizowana z 09_Teksty_Z_Gry."
+                    else self._tr('Struktura podfolderów w 10_Gotowe_Teksty jest już w pełni zsynchronizowana z 09_Teksty_Z_Gry.',
+                        'Folder 10_Gotowe_Teksty is already in sync with 09_Teksty_Z_Gry.')
                 ),
             }
         except Exception as exc:
-            return {"ok": False, "message": f"Nie udało się zsynchronizować podfolderów tekstów: {exc}"}
+            return {"ok": False, "message": self._tr('Nie udało się zsynchronizować podfolderów tekstów: {}', 'Could not sync text folders: {}').format(exc)}
 
     def scan_project_workspace(self, payload: dict):
         root_str = str(payload.get("rootDir") or "").strip()
@@ -1916,7 +2002,7 @@ class DesktopApi:
                 "hasFrameMap": False,
                 "totalTimelineFrames": 0,
                 "frames": [],
-                "message": "Folder klatek nie istnieje.",
+                "message": self._tr('Folder klatek nie istnieje.', 'Frame folder does not exist.'),
             }
         MEDIA_SERVER.allow_path(folder)
         frame_map = folder / "frame_map.json"
@@ -1985,7 +2071,7 @@ class DesktopApi:
                 "truncated": False,
                 "folders": [],
                 "items": [],
-                "message": "Folder nie istnieje.",
+                "message": self._tr('Folder nie istnieje.', 'Folder does not exist.'),
             }
         MEDIA_SERVER.allow_path(root)
         img_exts = {".png", ".jpg", ".jpeg", ".webp"}
@@ -2000,7 +2086,7 @@ class DesktopApi:
             rel_str = str(rel).replace("\\", "/")
             folder_lbl = str(rel.parent).replace("\\", "/")
             if folder_lbl == ".":
-                folder_lbl = "(Główny folder)"
+                folder_lbl = self._tr('(Główny folder)', '(Root folder)')
             folders_set.add(folder_lbl)
             try:
                 size_kb = round(p.stat().st_size / 1024.0, 1)
@@ -2028,9 +2114,9 @@ class DesktopApi:
     def pick_game_dir(self):
         start_dir = self._get_saved_game_dir() or ""
         if not start_dir or not Path(start_dir).exists():
-            steam_common = Path(r"C:\Program Files (x86)\Steam\steamapps\common")
-            start_dir = str(steam_common) if steam_common.is_dir() else ""
-        chosen = self.pick_folder("Wskaż folder gry lub folder Binaries\\Win64", initial_dir=start_dir)
+            steam_common = next((d for d in _steam_common_dirs() if d.is_dir()), None)
+            start_dir = str(steam_common) if steam_common and steam_common.is_dir() else ""
+        chosen = self.pick_folder(self._tr('Wskaż folder gry lub folder Binaries\\Win64', 'Select the game folder or Binaries\\Win64'), initial_dir=start_dir)
         if not chosen:
             return {"path": None, "hasUe4ss": False}
         resolved = resolve_win64_dir(chosen)
@@ -2052,10 +2138,10 @@ class DesktopApi:
             return {"ok": True, "path": str(out_path)}
 
         if not self._window:
-            return {"ok": False, "message": "Brak aktywnego okna aplikacji."}
+            return {"ok": False, "message": self._tr('Brak aktywnego okna aplikacji.', 'No active application window.')}
         res = self._window.create_file_dialog(_dialog_enum("SAVE"), save_filename=default_name)
         if not res:
-            return {"ok": False, "message": "Anulowano zapis pliku."}
+            return {"ok": False, "message": self._tr('Anulowano zapis pliku.', 'Save canceled.')}
         chosen = str(res[0]) if isinstance(res, (list, tuple)) else str(res)
         out_path = Path(chosen)
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2065,7 +2151,8 @@ class DesktopApi:
     def install_mods_to_game(self, payload: dict):
         w64 = resolve_win64_dir(payload.get("gameDir", ""))
         if not w64 or not w64.exists():
-            return {"ok": False, "message": "Wskaż istniejący folder gry lub Binaries\\Win64."}
+            return {"ok": False, "message": self._tr('Wskaż istniejący folder gry lub Binaries\\Win64.',
+                'Select an existing game folder or Binaries\\Win64.')}
 
         has_ue4ss = has_ue4ss_installed(w64)
         mods_dir = w64 / "ue4ss" / "Mods"
@@ -2097,12 +2184,14 @@ class DesktopApi:
             mods_txt.write_text(txt, encoding="utf-8")
 
         ed = str(payload.get("edition", "demo")).upper()
-        note = "" if has_ue4ss else "\nUwaga: nie wykryto jeszcze UE4SS (dwmapi.dll) w Win64 — wypakuj tam UE4SS experimental-latest (bez zDEV)."
+        note = "" if has_ue4ss else self._tr('\nUwaga: nie wykryto jeszcze UE4SS (dwmapi.dll) w Win64 — wypakuj tam UE4SS experimental-latest (bez zDEV).',
+            '\nWarning: UE4SS (dwmapi.dll) was not found in Win64. Extract UE4SS experimental-latest there (exclude zDEV).')
         return {
             "ok": True,
             "hasUe4ss": has_ue4ss,
             "resolvedWin64": str(w64),
-            "message": f"Zainstalowano FamSwap i MovieSwap ({ed}) w: {mods_dir}{note}",
+            "message": self._tr('Zainstalowano FamSwap i MovieSwap ({}) w: {}{}',
+                'Installed FamSwap and MovieSwap ({}) in {}{}').format(ed, mods_dir, note),
         }
 
     def _get_movie_root(self, game_dir: str, custom_out_dir: str = "") -> Path:
@@ -2122,16 +2211,18 @@ class DesktopApi:
     ):
         src = Path(src_dir)
         if not src.exists():
-            return {"ok": False, "message": "Folder źródłowy .mp4 nie istnieje."}
+            return {"ok": False, "message": self._tr('Folder źródłowy .mp4 nie istnieje.', 'Source MP4 folder does not exist.')}
         ff = find_ffmpeg()
         if not ff:
             return {
                 "ok": False,
-                "message": "Nie znaleziono ffmpeg.exe! Zainstaluj FFmpeg lub wrzuć go obok WolfStudio.exe.",
+                "message": self._tr('Nie znaleziono ffmpeg.exe! Zainstaluj FFmpeg lub wrzuć go obok WolfStudio.exe.',
+                    'ffmpeg.exe not found. Install FFmpeg or put it next to WolfStudio.exe.'),
             }
         with self._task_lock:
             if self._task["running"]:
-                return {"ok": False, "message": "Trwa inne zadanie FFmpeg — poczekaj chwilę."}
+                return {"ok": False, "message": self._tr('Trwa inne zadanie FFmpeg — poczekaj chwilę.',
+                    'Another FFmpeg task is running. Please wait.')}
 
         thresh = max(0.05, float(pixel_pct_threshold))
         dedup_exact = bool(dedup_loop_exact)
@@ -2139,7 +2230,8 @@ class DesktopApi:
         self._set_task(
             running=True,
             progress=5,
-            message="Analiza unikalnych klatek w folderze .mp4...",
+            message=self._tr('Analiza unikalnych klatek w folderze .mp4...',
+                'Analyzing unique frames in the MP4 folder...'),
             logs=[],
             error=None,
             analysis=None,
@@ -2153,8 +2245,9 @@ class DesktopApi:
                     self._set_task(
                         running=False,
                         progress=0,
-                        message="Brak plików .mp4 pasujących do wybranego zakresu.",
-                        error="Brak plików .mp4",
+                        message=self._tr('Brak plików .mp4 pasujących do wybranego zakresu.',
+                            'No MP4 files match the selected range.'),
+                        error=self._tr('Brak plików .mp4', 'No MP4 files'),
                     )
                     return
 
@@ -2167,13 +2260,13 @@ class DesktopApi:
                     if self._cancel_event.is_set():
                         self._set_task(
                             running=False,
-                            message=f"Przerwano analizę po {idx - 1}/{len(mp4s)} klipach.",
+                            message=self._tr('Przerwano analizę po {}/{} klipach.', 'Analysis stopped after {}/{} clips.').format(idx - 1, len(mp4s)),
                             error=None,
                         )
                         return
                     rel = mp4.relative_to(src)
                     pct = int((idx / len(mp4s)) * 100)
-                    self._set_task(progress=pct, message=f"[{idx}/{len(mp4s)}] Analizuję {rel}...")
+                    self._set_task(progress=pct, message=self._tr('[{}/{}] Analizuję {}...', '[{}/{}] Analyzing {}...').format(idx, len(mp4s), rel))
                     fps, w, h, total, timeline_runs, uniq_files = detect_unique_runs(
                         ff,
                         mp4,
@@ -2185,7 +2278,7 @@ class DesktopApi:
                     if self._cancel_event.is_set():
                         self._set_task(
                             running=False,
-                            message=f"Przerwano analizę po {idx - 1}/{len(mp4s)} klipach.",
+                            message=self._tr('Przerwano analizę po {}/{} klipach.', 'Analysis stopped after {}/{} clips.').format(idx - 1, len(mp4s)),
                             error=None,
                         )
                         return
@@ -2209,8 +2302,8 @@ class DesktopApi:
                             "savedPct": round(saved, 1),
                         }
                     )
-                    reused_note = f" (złączono {reused} powtórek 1:1)" if reused > 0 else ""
-                    self._append_log(f"{rel_str}: {uniq_files}/{total} unikalnych ({saved:.1f}% mniej){reused_note}")
+                    reused_note = self._tr(' (złączono {} powtórek 1:1)', ' (merged {} exact duplicates)').format(reused) if reused > 0 else ""
+                    self._append_log(self._tr(f"{rel_str}: {uniq_files}/{total} unikalnych ({saved:.1f}% mniej){reused_note}", f"{rel_str}: {uniq_files}/{total} unique ({saved:.1f}% fewer){reused_note}"))
 
                 overall = round(((sum_total - sum_unique) / sum_total * 100.0) if sum_total else 0.0, 1)
                 analysis = {
@@ -2224,18 +2317,19 @@ class DesktopApi:
                     "savedPct": overall,
                     "clips": clips,
                 }
-                reused_summary = f", w tym złączono {sum_reused} powtórek 1:1 z pętli" if sum_reused > 0 else ""
+                reused_summary = self._tr(', w tym złączono {} powtórek 1:1 z pętli', ', including {} identical loop frames merged').format(sum_reused) if sum_reused > 0 else ""
                 self._set_task(
                     running=False,
                     progress=100,
-                    message=f"Analiza gotowa: {sum_unique} unikalnych z {sum_total} klatek w {len(mp4s)} klipach ({overall}% mniej{reused_summary}).",
+                    message=self._tr('Analiza gotowa: {} unikalnych z {} klatek w {} klipach ({}% mniej{}).',
+                        'Analysis complete: {} unique frames out of {} across {} clips ({}% fewer{}).').format(sum_unique, sum_total, len(mp4s), overall, reused_summary),
                     analysis=analysis,
                 )
             except Exception as exc:
-                self._set_task(running=False, progress=0, message=f"Błąd analizy: {exc}", error=str(exc))
+                self._set_task(running=False, progress=0, message=self._tr('Błąd analizy: {}', 'Analysis failed: {}').format(exc), error=str(exc))
 
         threading.Thread(target=worker, daemon=True).start()
-        return {"ok": True, "message": "Rozpoczęto analizę unikalnych klatek..."}
+        return {"ok": True, "message": self._tr('Rozpoczęto analizę unikalnych klatek...', 'Started unique frame analysis...')}
 
     def _resolve_mirror_edited_dir(self, unique_root: Path, explicit_edited: str = "") -> Path | None:
         unique_res = unique_root.resolve()
@@ -2262,7 +2356,8 @@ class DesktopApi:
     def sync_edited_templates(self, unique_dir: str, edited_dir: str = ""):
         src = Path(unique_dir) if unique_dir else None
         if not src or not src.exists():
-            return {"ok": False, "message": "Wskaż najpierw istniejący folder 02_Unikalne_Do_Przerobki."}
+            return {"ok": False, "message": self._tr('Wskaż najpierw istniejący folder 02_Unikalne_Do_Przerobki.',
+                'Select an existing 02_Unikalne_Do_Przerobki folder first.')}
         dst = self._resolve_mirror_edited_dir(src, edited_dir)
         if not dst:
             dst = src.parent / "03_Gotowe_Klatki"
@@ -2273,7 +2368,8 @@ class DesktopApi:
         if not maps:
             return {
                 "ok": False,
-                "message": "Nie znaleziono żadnych plików frame_map.json w folderze 02_Unikalne_Do_Przerobki.",
+                "message": self._tr('Nie znaleziono żadnych plików frame_map.json w folderze 02_Unikalne_Do_Przerobki.',
+                    'No frame_map.json files found in 02_Unikalne_Do_Przerobki.'),
             }
 
         folders_created = 0
@@ -2293,7 +2389,8 @@ class DesktopApi:
             "mapsCopied": maps_copied,
             "totalFolders": len(maps),
             "editedDir": str(dst),
-            "message": f"Gotowe! Utworzono {folders_created} nowych folderów i skopiowano {maps_copied} plików frame_map.json do: {dst}",
+            "message": self._tr('Gotowe! Utworzono {} nowych folderów i skopiowano {} plików frame_map.json do: {}',
+                'Created {} folders and copied {} frame_map.json files to {}.').format(folders_created, maps_copied, dst),
         }
 
     def extract_mp4_folder(
@@ -2310,16 +2407,18 @@ class DesktopApi:
         src = Path(src_dir)
         dst = Path(dst_dir)
         if not src.exists():
-            return {"ok": False, "message": "Folder źródłowy .mp4 nie istnieje."}
+            return {"ok": False, "message": self._tr('Folder źródłowy .mp4 nie istnieje.', 'Source MP4 folder does not exist.')}
         ff = find_ffmpeg()
         if not ff:
             return {
                 "ok": False,
-                "message": "Nie znaleziono ffmpeg.exe! Zainstaluj FFmpeg lub wrzuć go obok WolfStudio.exe.",
+                "message": self._tr('Nie znaleziono ffmpeg.exe! Zainstaluj FFmpeg lub wrzuć go obok WolfStudio.exe.',
+                    'ffmpeg.exe not found. Install FFmpeg or put it next to WolfStudio.exe.'),
             }
         with self._task_lock:
             if self._task["running"]:
-                return {"ok": False, "message": "Trwa inne zadanie FFmpeg — poczekaj chwilę."}
+                return {"ok": False, "message": self._tr('Trwa inne zadanie FFmpeg — poczekaj chwilę.',
+                    'Another FFmpeg task is running. Please wait.')}
 
         thresh = max(0.05, float(pixel_pct_threshold))
         dedup_exact = bool(dedup_loop_exact)
@@ -2327,7 +2426,7 @@ class DesktopApi:
         self._set_task(
             running=True,
             progress=5,
-            message="Szukanie plików .mp4...",
+            message=self._tr('Szukanie plików .mp4...', 'Looking for MP4 files...'),
             logs=[],
             error=None,
             analysis=None,
@@ -2341,8 +2440,9 @@ class DesktopApi:
                     self._set_task(
                         running=False,
                         progress=0,
-                        message="Brak plików .mp4 pasujących do wybranego zakresu.",
-                        error="Brak plików .mp4",
+                        message=self._tr('Brak plików .mp4 pasujących do wybranego zakresu.',
+                            'No MP4 files match the selected range.'),
+                        error=self._tr('Brak plików .mp4', 'No MP4 files'),
                     )
                     return
 
@@ -2358,7 +2458,7 @@ class DesktopApi:
                     if self._cancel_event.is_set():
                         self._set_task(
                             running=False,
-                            message=f"Przerwano rozbijanie po {idx - 1}/{len(mp4s)} klipach.",
+                            message=self._tr('Przerwano rozbijanie po {}/{} klipach.', 'Extraction stopped after {}/{} clips.').format(idx - 1, len(mp4s)),
                             error=None,
                         )
                         return
@@ -2366,7 +2466,7 @@ class DesktopApi:
                     out_dir = dst / rel.with_suffix("")
                     out_dir.mkdir(parents=True, exist_ok=True)
                     pct = int((idx / len(mp4s)) * 100)
-                    self._set_task(progress=pct, message=f"[{idx}/{len(mp4s)}] Eksportuję {rel}...")
+                    self._set_task(progress=pct, message=self._tr('[{}/{}] Eksportuję {}...', '[{}/{}] Exporting {}...').format(idx, len(mp4s), rel))
 
                     if only_unique:
                         fps, w, h, total, timeline_runs, uniq_files = detect_unique_runs(
@@ -2380,12 +2480,12 @@ class DesktopApi:
                         if self._cancel_event.is_set():
                             self._set_task(
                                 running=False,
-                                message=f"Przerwano rozbijanie po {idx - 1}/{len(mp4s)} klipach.",
+                                message=self._tr('Przerwano rozbijanie po {}/{} klipach.', 'Extraction stopped after {}/{} clips.').format(idx - 1, len(mp4s)),
                                 error=None,
                             )
                             return
                         if not timeline_runs:
-                            self._append_log(f"Pominięto (0 klatek): {rel}")
+                            self._append_log(self._tr('Pominięto (0 klatek): {}', 'Skipped (0 frames): {}').format(rel))
                             continue
 
                         # Usuń poprzednie frame_*.png oraz ewentualne _tmp_*.png — zero mieszania ze starymi plikami!
@@ -2412,12 +2512,13 @@ class DesktopApi:
                                     pass
                             self._set_task(
                                 running=False,
-                                message=f"Przerwano rozbijanie na {rel} (posprzątano pliki tymczasowe).",
+                                message=self._tr('Przerwano rozbijanie na {} (posprzątano pliki tymczasowe).',
+                                    'Stopped extraction at {}. Temporary files removed.').format(rel),
                                 error=None,
                             )
                             return
                         if not ok:
-                            self._append_log(f"Błąd ({rel}): {err}")
+                            self._append_log(self._tr('Błąd ({}): {}', 'Error ({}): {}').format(rel, err))
                             continue
 
                         needed_indices = {canon_start + 1 for canon_start, _hold in timeline_runs}
@@ -2458,11 +2559,11 @@ class DesktopApi:
                             mirrored_count += 1
                         sum_total += total
                         sum_unique += uniq_files
-                        reused_note = f" (powtórki 1:1: -{reused})" if reused > 0 else ""
+                        reused_note = self._tr(' (powtórki 1:1: -{})', ' (exact duplicates: -{})').format(reused) if reused > 0 else ""
                         mirror_note = " + folder 03" if mirror_edited else ""
-                        self._append_log(f"{rel} -> {uniq_files}/{total} unikalnych{reused_note} (+ frame_map.json{mirror_note})")
+                        self._append_log(self._tr(f"{rel} -> {uniq_files}/{total} unikalnych{reused_note} (+ frame_map.json{mirror_note})", f"{rel} → {uniq_files}/{total} unique{reused_note} (+ frame_map.json{mirror_note})"))
                     else:
-                        self._append_log(f"Rozbijam {rel} -> {out_dir}")
+                        self._append_log(self._tr(f"Rozbijam {rel} -> {out_dir}", f"Extracting {rel} → {out_dir}"))
                         args = ["-i", str(mp4)]
                         if strip_green:
                             args.extend(["-vf", "colorkey=0x00FF00:0.18:0.08"])
@@ -2475,36 +2576,38 @@ class DesktopApi:
                         if err == "CANCELLED" or self._cancel_event.is_set():
                             self._set_task(
                                 running=False,
-                                message=f"Przerwano rozbijanie po {idx - 1}/{len(mp4s)} klipach.",
+                                message=self._tr('Przerwano rozbijanie po {}/{} klipach.', 'Extraction stopped after {}/{} clips.').format(idx - 1, len(mp4s)),
                                 error=None,
                             )
                             return
                         if not ok:
-                            self._append_log(f"Błąd ({rel}): {err}")
+                            self._append_log(self._tr('Błąd ({}): {}', 'Error ({}): {}').format(rel, err))
 
                 mirror_summary = (
-                    f" oraz przygotowano {mirrored_count} folderów z frame_map.json w: {mirror_edited}"
+                    self._tr(' oraz przygotowano {} folderów z frame_map.json w: {}',
+                        ' and prepared {} folders with frame_map.json in {}').format(mirrored_count, mirror_edited)
                     if only_unique and mirror_edited and mirrored_count > 0
                     else ""
                 )
                 summary = (
-                    f"Gotowe! Wyeksportowano {sum_unique}/{sum_total} unikalnych klatek z {len(mp4s)} klipów do: {dst}{mirror_summary}"
+                    self._tr('Gotowe! Wyeksportowano {}/{} unikalnych klatek z {} klipów do: {}{}',
+                        'Exported {}/{} unique frames from {} clips to {}{}').format(sum_unique, sum_total, len(mp4s), dst, mirror_summary)
                     if only_unique
-                    else f"Gotowe! Wyeksportowano {len(mp4s)} klipów do: {dst}"
+                    else self._tr('Gotowe! Wyeksportowano {} klipów do: {}', 'Exported {} clips to {}').format(len(mp4s), dst)
                 )
                 self._set_task(running=False, progress=100, message=summary)
             except Exception as exc:
-                self._set_task(running=False, progress=0, message=f"Błąd: {exc}", error=str(exc))
+                self._set_task(running=False, progress=0, message=self._tr('Błąd: {}', 'Error: {}').format(exc), error=str(exc))
 
         threading.Thread(target=worker, daemon=True).start()
-        return {"ok": True, "message": "Rozpoczęto rozbijanie klipów na klatki PNG..."}
+        return {"ok": True, "message": self._tr('Rozpoczęto rozbijanie klipów na klatki PNG...', 'Started extracting PNG frames...')}
 
     def save_generated_sequence(self, payload: dict):
         temp_ctx = None
         try:
             frames = payload.get("frames") or []
             if not frames:
-                return {"ok": False, "message": "Brak wygenerowanych klatek do zapisania."}
+                return {"ok": False, "message": self._tr('Brak wygenerowanych klatek do zapisania.', 'No generated frames to save.')}
             clip_stem = str(payload.get("clipStem") or "T_FAM_STANDBY_A_TYPEA_01").strip()
             mp4_only = bool(payload.get("mp4Only", False))
 
@@ -2514,9 +2617,10 @@ class DesktopApi:
             else:
                 out_root = str(payload.get("outDir") or "").strip()
                 if not out_root:
-                    chosen = self.pick_folder("Wybierz folder 03_Gotowe_Klatki (docelowy)")
+                    chosen = self.pick_folder(self._tr('Wybierz folder 03_Gotowe_Klatki (docelowy)',
+                        'Select the destination folder 03_Gotowe_Klatki'))
                     if not chosen:
-                        return {"ok": False, "message": "Anulowano wybór folderu."}
+                        return {"ok": False, "message": self._tr('Anulowano wybór folderu.', 'Folder selection canceled.')}
                     out_root = chosen
 
                 target_dir = Path(out_root)
@@ -2590,18 +2694,21 @@ class DesktopApi:
                     return {
                         "ok": False,
                         "framesDir": None if mp4_only else str(target_dir),
-                        "message": f"Błąd FFmpeg przy składaniu MP4: {msg}",
+                        "message": self._tr('Błąd FFmpeg przy składaniu MP4: {}', 'FFmpeg failed to assemble the MP4: {}').format(msg),
                     }
                 MEDIA_SERVER.allow_path(dst_mp4.parent)
                 mp4_path_str = str(dst_mp4)
 
             if mp4_only:
-                msg_done = f"Złożono MP4 z sekwencji ({len(saved_files)} klatek, bez ruszania 03_): {mp4_path_str}"
+                msg_done = self._tr('Złożono MP4 z sekwencji ({} klatek, bez ruszania 03_): {}',
+                    'Built MP4 from {} frames without changing folder 03: {}').format(len(saved_files), mp4_path_str)
             else:
                 msg_done = (
-                    f"Zapisano {len(saved_files)} klatek PNG + frame_map.json oraz złożono MP4: {mp4_path_str}"
+                    self._tr('Zapisano {} klatek PNG + frame_map.json oraz złożono MP4: {}',
+                        'Saved {} PNG frames and frame_map.json and built MP4: {}').format(len(saved_files), mp4_path_str)
                     if mp4_path_str
-                    else f"Zapisano {len(saved_files)} klatek PNG + frame_map.json do: {target_dir}"
+                    else self._tr('Zapisano {} klatek PNG + frame_map.json do: {}',
+                        'Saved {} PNG frames and frame_map.json to {}').format(len(saved_files), target_dir)
                 )
             return {
                 "ok": True,
@@ -2610,7 +2717,7 @@ class DesktopApi:
                 "message": msg_done,
             }
         except Exception as exc:
-            return {"ok": False, "message": f"Błąd zapisu animacji: {exc}"}
+            return {"ok": False, "message": self._tr('Błąd zapisu animacji: {}', 'Could not save animation: {}').format(exc)}
         finally:
             if temp_ctx is not None:
                 try:
@@ -2654,14 +2761,16 @@ class DesktopApi:
                 for cand in e_root.rglob("*"):
                     if cand.is_dir() and cand.name.lower() == clip_stem and _dir_has_imgs(cand):
                         src = cand
-                        auto_upgraded_note = f"Automatycznie wykryto przerobione klatki w: {cand}"
+                        auto_upgraded_note = self._tr('Automatycznie wykryto przerobione klatki w: {}', 'Detected edited frames in {}').format(cand)
                         break
 
         if not src or not src.exists():
-            return {"ok": False, "message": "Wskazany plik źródłowy lub folder klatek (PNG/JPG/JPEG) nie istnieje."}
+            return {"ok": False, "message": self._tr('Wskazany plik źródłowy lub folder klatek (PNG/JPG/JPEG) nie istnieje.',
+                'Source file or frame folder (PNG/JPG/JPEG) does not exist.')}
         with self._task_lock:
             if self._task["running"]:
-                return {"ok": False, "message": "Trwa inne zadanie FFmpeg — poczekaj chwilę."}
+                return {"ok": False, "message": self._tr('Trwa inne zadanie FFmpeg — poczekaj chwilę.',
+                    'Another FFmpeg task is running. Please wait.')}
         custom_out = str(payload.get("customOutDir") or "").strip()
         if custom_out:
             dst = Path(custom_out) / Path(payload["relPath"]).name
@@ -2671,7 +2780,7 @@ class DesktopApi:
         self._set_task(
             running=True,
             progress=20,
-            message=f"Konwertowanie {src.name}...",
+            message=self._tr('Konwertowanie {}...', 'Converting {}...').format(src.name),
             logs=[auto_upgraded_note] if auto_upgraded_note else [],
             error=None,
             analysis=None,
@@ -2686,7 +2795,8 @@ class DesktopApi:
                         if cand_map.parent.name.lower() == stem_low:
                             try:
                                 shutil.copy2(cand_map, src / "frame_map.json")
-                                self._append_log(f"Automatycznie skopiowano frame_map.json z {cand_map.parent.name}")
+                                self._append_log(self._tr('Automatycznie skopiowano frame_map.json z {}',
+                                    'Automatically copied frame_map.json from {}').format(cand_map.parent.name))
                             except OSError:
                                 pass
                             break
@@ -2703,23 +2813,24 @@ class DesktopApi:
                 register_proc=self._register_proc,
             )
             if msg == "CANCELLED" or self._cancel_event.is_set():
-                self._set_task(running=False, message="Przerwano konwersję na żądanie użytkownika.", error=None)
+                self._set_task(running=False, message=self._tr('Przerwano konwersję na żądanie użytkownika.', 'Conversion canceled by user.'), error=None)
             elif ok:
-                self._append_log(f"Zapisano: {dst}")
-                self._set_task(running=False, progress=100, message=f"Gotowe! Zapisano {dst}")
+                self._append_log(self._tr('Zapisano: {}', 'Saved: {}').format(dst))
+                self._set_task(running=False, progress=100, message=self._tr('Gotowe! Zapisano {}', 'Finished saving {}').format(dst))
             else:
-                self._set_task(running=False, progress=0, message=f"Błąd FFmpeg: {msg}", error=msg)
+                self._set_task(running=False, progress=0, message=self._tr('Błąd FFmpeg: {}', 'FFmpeg error: {}').format(msg), error=msg)
 
         threading.Thread(target=worker, daemon=True).start()
-        return {"ok": True, "message": f"Konwertuję {src.name} przez FFmpeg..."}
+        return {"ok": True, "message": self._tr('Konwertuję {} przez FFmpeg...', 'Converting {} with FFmpeg...').format(src.name)}
 
     def batch_convert_ffmpeg(self, payload: dict):
         root_src = Path(payload.get("srcRoot", ""))
         if not root_src.exists():
-            return {"ok": False, "message": "Wskazany folder wsadowy nie istnieje."}
+            return {"ok": False, "message": self._tr('Wskazany folder wsadowy nie istnieje.', 'Batch folder does not exist.')}
         with self._task_lock:
             if self._task["running"]:
-                return {"ok": False, "message": "Trwa inne zadanie FFmpeg — poczekaj chwilę."}
+                return {"ok": False, "message": self._tr('Trwa inne zadanie FFmpeg — poczekaj chwilę.',
+                    'Another FFmpeg task is running. Please wait.')}
         catalog = payload.get("catalog", [])
         custom_out = str(payload.get("customOutDir") or "").strip()
         unique_dir_str = str(payload.get("uniqueDir") or "").strip()
@@ -2729,7 +2840,7 @@ class DesktopApi:
         self._set_task(
             running=True,
             progress=5,
-            message="Dopasowywanie plików do katalogu...",
+            message=self._tr('Dopasowywanie plików do katalogu...', 'Matching files to the catalog...'),
             logs=[],
             error=None,
             analysis=None,
@@ -2762,8 +2873,9 @@ class DesktopApi:
                     self._set_task(
                         running=False,
                         progress=0,
-                        message="Nie znaleziono żadnych plików .mp4 ani folderów zawierających przerobione klatki PNG/JPG.",
-                        error="Brak dopasowań",
+                        message=self._tr('Nie znaleziono żadnych plików .mp4 ani folderów zawierających przerobione klatki PNG/JPG.',
+                            'No MP4 files or folders with edited PNG/JPG frames found.'),
+                        error=self._tr('Brak dopasowań', 'No matches'),
                     )
                     return
 
@@ -2771,7 +2883,7 @@ class DesktopApi:
                     if self._cancel_event.is_set():
                         self._set_task(
                             running=False,
-                            message=f"Przerwano konwersję po {idx - 1}/{len(matches)} klipach.",
+                            message=self._tr('Przerwano konwersję po {}/{} klipach.', 'Conversion stopped after {}/{} clips.').format(idx - 1, len(matches)),
                             error=None,
                         )
                         return
@@ -2784,7 +2896,7 @@ class DesktopApi:
                                 pass
                     dst = movie_root / meta["path"]
                     pct = int((idx / len(matches)) * 100)
-                    self._set_task(progress=pct, message=f"[{idx}/{len(matches)}] Konwertuję {src_item.name}...")
+                    self._set_task(progress=pct, message=self._tr('[{}/{}] Konwertuję {}...', '[{}/{}] Converting {}...').format(idx, len(matches), src_item.name))
                     ok, msg = convert_to_game_mp4(
                         src_item,
                         dst,
@@ -2800,25 +2912,26 @@ class DesktopApi:
                     if msg == "CANCELLED" or self._cancel_event.is_set():
                         self._set_task(
                             running=False,
-                            message=f"Przerwano konwersję po {idx - 1}/{len(matches)} klipach.",
+                            message=self._tr('Przerwano konwersję po {}/{} klipach.', 'Conversion stopped after {}/{} clips.').format(idx - 1, len(matches)),
                             error=None,
                         )
                         return
                     if ok:
                         self._append_log(f"OK -> {meta['path']}")
                     else:
-                        self._append_log(f"BŁĄD ({src_item.name}): {msg}")
+                        self._append_log(self._tr('BŁĄD ({}): {}', 'ERROR ({}): {}').format(src_item.name, msg))
 
                 self._set_task(
                     running=False,
                     progress=100,
-                    message=f"Zakończono konwersję wsadową! Przetworzono klipów: {len(matches)} -> {movie_root}",
+                    message=self._tr('Zakończono konwersję wsadową! Przetworzono klipów: {} -> {}',
+                        'Batch conversion complete. Clips processed: {} → {}').format(len(matches), movie_root),
                 )
             except Exception as exc:
-                self._set_task(running=False, progress=0, message=f"Błąd: {exc}", error=str(exc))
+                self._set_task(running=False, progress=0, message=self._tr('Błąd: {}', 'Error: {}').format(exc), error=str(exc))
 
         threading.Thread(target=worker, daemon=True).start()
-        return {"ok": True, "message": "Rozpoczęto masową konwersję..."}
+        return {"ok": True, "message": self._tr('Rozpoczęto masową konwersję...', 'Started batch conversion...')}
 
     def read_discovered_videos(self, game_dir: str = ""):
         cand = None
@@ -2830,9 +2943,9 @@ class DesktopApi:
                     cand = auto_file
                     break
         if not cand:
-            chosen = self.pick_file("Wybierz discovered_videos.txt", "Plik tekstowy", "*.txt")
+            chosen = self.pick_file(self._tr('Wybierz discovered_videos.txt', 'Select discovered_videos.txt'), self._tr('Plik tekstowy', 'Text file'), "*.txt")
             if not chosen:
-                return {"ok": False, "lines": [], "message": "Anulowano wybór pliku."}
+                return {"ok": False, "lines": [], "message": self._tr('Anulowano wybór pliku.', 'File selection canceled.')}
             cand = Path(chosen)
         try:
             lines = [
@@ -2842,7 +2955,7 @@ class DesktopApi:
             ]
             return {"ok": True, "lines": lines, "path": str(cand)}
         except OSError as exc:
-            return {"ok": False, "lines": [], "message": f"Nie można odczytać pliku {cand}: {exc}"}
+            return {"ok": False, "lines": [], "message": self._tr('Nie można odczytać pliku {}: {}', 'Cannot read file {}: {}').format(cand, exc)}
 
     def _shared_ecosystem_config_path(self) -> Path:
         base = os.environ.get("LOCALAPPDATA") or str(Path.home())
@@ -2876,7 +2989,7 @@ class DesktopApi:
 
     def save_user_prefs(self, patch: dict):
         if not isinstance(patch, dict):
-            return {"ok": False, "message": "Nieprawidłowy format ustawień."}
+            return {"ok": False, "message": self._tr('Nieprawidłowy format ustawień.', 'Invalid settings format.')}
         try:
             p = self._user_prefs_path()
             cur = self.load_user_prefs()
@@ -2910,7 +3023,7 @@ class DesktopApi:
                     pass
             return {"ok": True}
         except Exception as exc:
-            return {"ok": False, "message": f"Nie udało się zapisać ustawień: {exc}"}
+            return {"ok": False, "message": self._tr('Nie udało się zapisać ustawień: {}', 'Could not save settings: {}').format(exc)}
 
     def get_shared_wml_dir(self):
         saved_lib = ""
@@ -2941,7 +3054,7 @@ class DesktopApi:
         try:
             clean = str(dir_path or "").strip()
             if not clean:
-                return {"ok": False, "wmlLibraryDir": None, "message": "Brak ścieżki."}
+                return {"ok": False, "wmlLibraryDir": None, "message": self._tr('Brak ścieżki.', 'No path supplied.')}
             p = Path(clean)
             p.mkdir(parents=True, exist_ok=True)
             cfg_path = self._shared_ecosystem_config_path()
@@ -2960,10 +3073,10 @@ class DesktopApi:
     def probe_audio_info(self, file_path: str):
         clean = _clean_pasted_path(file_path)
         if not clean:
-            return {"ok": False, "message": "Brak ścieżki pliku audio."}
+            return {"ok": False, "message": self._tr('Brak ścieżki pliku audio.', 'No audio file path supplied.')}
         p = Path(clean)
         if not p.exists() or not p.is_file():
-            return {"ok": False, "message": "Plik audio nie istnieje."}
+            return {"ok": False, "message": self._tr('Plik audio nie istnieje.', 'Audio file does not exist.')}
         url = MEDIA_SERVER.build_url(p)
         size_kb = round(p.stat().st_size / 1024.0, 1)
         duration_sec = None
@@ -3015,7 +3128,7 @@ class DesktopApi:
         src_clean = _clean_pasted_path(payload.get("srcPath") or "")
         src_path = Path(src_clean) if src_clean else Path("")
         if not src_clean or not src_path.exists() or not src_path.is_file():
-            return {"ok": False, "message": "Plik źródłowy audio nie istnieje."}
+            return {"ok": False, "message": self._tr('Plik źródłowy audio nie istnieje.', 'Source audio file does not exist.')}
         out_fmt = "ogg" if str(payload.get("outFormat") or "wav").lower() == "ogg" else "wav"
         do_norm = bool(payload.get("normalize", True))
         gain_db = float(payload.get("gainDb", 0))
@@ -3042,7 +3155,7 @@ class DesktopApi:
 
         ok, msg = run_ffmpeg(args)
         if not ok:
-            return {"ok": False, "message": f"Błąd FFmpeg: {msg}"}
+            return {"ok": False, "message": self._tr('Błąd FFmpeg: {}', 'FFmpeg error: {}').format(msg)}
 
         info = self.probe_audio_info(str(dst))
         return {
@@ -3052,16 +3165,16 @@ class DesktopApi:
             "url": info.get("url"),
             "durationSec": info.get("durationSec"),
             "sizeKb": info.get("sizeKb"),
-            "message": f"Znormalizowano audio (48 kHz {out_fmt.upper()}): {dst}",
+            "message": self._tr('Znormalizowano audio (48 kHz {}): {}', 'Normalized audio (48 kHz {}): {}').format(out_fmt.upper(), dst),
         }
 
     def scan_audio_workspace(self, folder_path: str):
         clean = _clean_pasted_path(folder_path)
         if not clean:
-            return {"ok": False, "folder": "", "files": [], "folders": [], "message": "Wskaż folder z plikami audio."}
+            return {"ok": False, "folder": "", "files": [], "folders": [], "message": self._tr('Wskaż folder z plikami audio.', 'Select a folder containing audio files.')}
         root = Path(clean)
         if not root.exists() or not root.is_dir():
-            return {"ok": False, "folder": clean, "files": [], "folders": [], "message": "Wskazany folder audio nie istnieje."}
+            return {"ok": False, "folder": clean, "files": [], "folders": [], "message": self._tr('Wskazany folder audio nie istnieje.', 'Selected audio folder does not exist.')}
 
         audio_exts = {".wav", ".mp3", ".ogg", ".flac", ".m4a", ".aac", ".opus"}
         skip_dirs = {".git", "node_modules", "__pycache__", ".venv", ".venv_wms", ".venv_wml", "_internal"}
@@ -3101,7 +3214,7 @@ class DesktopApi:
                 if len(items) >= 3000:
                     break
         except OSError as exc:
-            return {"ok": False, "folder": str(root), "files": [], "folders": [], "message": f"Nie można przeskanować folderu: {exc}"}
+            return {"ok": False, "folder": str(root), "files": [], "folders": [], "message": self._tr('Nie można przeskanować folderu: {}', 'Could not scan folder: {}').format(exc)}
 
         return {
             "ok": True,
@@ -3122,11 +3235,11 @@ class DesktopApi:
         orig_clean = _clean_pasted_path(payload.get("origPath") or "")
         mod_clean = _clean_pasted_path(payload.get("modPath") or "")
         if not orig_clean or not mod_clean:
-            return {"ok": False, "message": "Brak ścieżek do porównania."}
+            return {"ok": False, "message": self._tr('Brak ścieżek do porównania.', 'No paths supplied for comparison.')}
         p_orig = Path(orig_clean)
         p_mod = Path(mod_clean)
         if not p_orig.is_file() or not p_mod.is_file():
-            return {"ok": False, "message": "Jeden z plików audio nie istnieje."}
+            return {"ok": False, "message": self._tr('Jeden z plików audio nie istnieje.', 'One of the audio files does not exist.')}
 
         try:
             st_a = p_orig.stat()
@@ -3144,7 +3257,7 @@ class DesktopApi:
 
         ff = find_ffmpeg()
         if not ff:
-            return {"ok": False, "message": "Brak FFmpeg do analizy pokrycia audio."}
+            return {"ok": False, "message": self._tr('Brak FFmpeg do analizy pokrycia audio.', 'FFmpeg is required for audio coverage analysis.')}
 
         res = _analyze_audio_pair_coverage(p_orig, p_mod, ff)
         if res.get("ok") and cache_key:
@@ -3159,9 +3272,9 @@ class DesktopApi:
         vid_path = Path(vid_clean) if vid_clean else Path("")
         aud_path = Path(aud_clean) if aud_clean else Path("")
         if not vid_clean or not vid_path.exists() or not vid_path.is_file():
-            return {"ok": False, "message": "Plik wideo .mp4 nie istnieje."}
+            return {"ok": False, "message": self._tr('Plik wideo .mp4 nie istnieje.', 'MP4 file does not exist.')}
         if not aud_clean or not aud_path.exists() or not aud_path.is_file():
-            return {"ok": False, "message": "Plik audio nie istnieje."}
+            return {"ok": False, "message": self._tr('Plik audio nie istnieje.', 'Audio file does not exist.')}
 
         out_dir_str = _clean_pasted_path(payload.get("outDir") or "")
         if out_dir_str:
@@ -3197,7 +3310,7 @@ class DesktopApi:
 
         ok, msg = run_ffmpeg(args)
         if not ok:
-            return {"ok": False, "message": f"Błąd FFmpeg: {msg}"}
+            return {"ok": False, "message": self._tr('Błąd FFmpeg: {}', 'FFmpeg error: {}').format(msg)}
 
         size_kb = round(dst.stat().st_size / 1024.0, 1)
         out_url = MEDIA_SERVER.build_url(dst)
@@ -3207,14 +3320,15 @@ class DesktopApi:
             "audioPreviewUrl": out_url,
             "videoPreviewUrl": out_url,
             "sizeKb": size_kb,
-            "message": f"Wklejono nową ścieżkę audio do MP4 (bez utraty jakości wideo): {dst}",
+            "message": self._tr('Wklejono nową ścieżkę audio do MP4 (bez utraty jakości wideo): {}',
+                'Replaced the MP4 audio track without re-encoding the video: {}').format(dst),
         }
 
     def scan_ready_mp4s_for_package(self, folder_path: str):
         clean = _clean_pasted_path(folder_path)
         p = Path(clean) if clean else Path("")
         if not clean or not p.exists() or not p.is_dir():
-            return {"ok": False, "clips": [], "message": "Folder nie istnieje."}
+            return {"ok": False, "clips": [], "message": self._tr('Folder nie istnieje.', 'Folder does not exist.')}
         clips = []
         for mp4 in sorted(p.rglob("*.mp4")):
             rel_parts = list(mp4.relative_to(p).parts)
@@ -3454,7 +3568,7 @@ class DesktopApi:
                 try:
                     man_obj = json.loads(str(payload.get("manifestJson") or "{}"))
                     if _is_reserved_author(str(man_obj.get("author") or "")):
-                        return {"ok": False, "message": "Niedozwolona nazwa autora."}
+                        return {"ok": False, "message": self._tr('Niedozwolona nazwa autora.', 'Author name is not allowed.')}
                 except Exception:
                     pass
             default_name = _sanitize_filename_py(
@@ -3472,9 +3586,10 @@ class DesktopApi:
                 shared = self.get_shared_wml_dir()
                 wml_dir_str = shared.get("wmlLibraryDir")
                 if not wml_dir_str:
-                    chosen_dir = self.pick_folder("Wskaż folder biblioteki Wolf Mod Loadera (Library)")
+                    chosen_dir = self.pick_folder(self._tr('Wskaż folder biblioteki Wolf Mod Loadera (Library)',
+                        'Select the Wolf Mod Loader library folder (Library)'))
                     if not chosen_dir:
-                        return {"ok": False, "cancelled": True, "message": "Anulowano wybór biblioteki WML."}
+                        return {"ok": False, "cancelled": True, "message": self._tr('Anulowano wybór biblioteki WML.', 'WML library selection canceled.')}
                     self.set_shared_wml_dir(chosen_dir)
                     wml_dir_str = chosen_dir
                 wml_dir = Path(_clean_pasted_path(wml_dir_str))
@@ -3483,14 +3598,14 @@ class DesktopApi:
                 wml_copied_path = target_path
             else:
                 if not self._window:
-                    return {"ok": False, "message": "Okno aplikacji nie jest gotowe."}
+                    return {"ok": False, "message": self._tr('Okno aplikacji nie jest gotowe.', 'Application window is not ready.')}
                 save_res = self._window.create_file_dialog(
                     _dialog_enum("SAVE"),
                     save_filename=default_name,
-                    file_types=("WolfMod Package (*.wolfmod)", "Wszystkie pliki (*.*)"),
+                    file_types=("WolfMod Package (*.wolfmod)", self._tr('Wszystkie pliki (*.*)', 'All files (*.*)')),
                 )
                 if not save_res:
-                    return {"ok": False, "cancelled": True, "message": "Anulowano zapis paczki."}
+                    return {"ok": False, "cancelled": True, "message": self._tr('Anulowano zapis paczki.', 'Package save canceled.')}
                 out_str = str(save_res[0]) if isinstance(save_res, (list, tuple)) else str(save_res)
                 if not out_str.lower().endswith(".wolfmod"):
                     out_str += ".wolfmod"
@@ -3501,7 +3616,8 @@ class DesktopApi:
                 True,
                 2,
                 "prepare",
-                "Przygotowywanie i walidacja listy zasobów paczki .wolfmod...",
+                self._tr('Przygotowywanie i walidacja listy zasobów paczki .wolfmod...',
+                    'Preparing and validating .wolfmod assets...'),
                 target_path.name,
                 0,
                 0,
@@ -3511,13 +3627,13 @@ class DesktopApi:
             tex_items = payload.get("textures") or []
             man_textures = manifest.get("textures") or []
             if len(man_textures) != len(tex_items):
-                raise ValueError("Lista tekstur nie zgadza się z manifestem.")
+                raise ValueError(self._tr('Lista tekstur nie zgadza się z manifestem.', 'Texture list does not match the manifest.'))
             used_tex: set[str] = set()
             for item, tx in zip(man_textures, tex_items):
                 original = _sanitize_filename_py(str(tx.get("filename") or item.get("file") or ""), "")
                 disk = _clean_pasted_path(tx.get("diskPath") or "")
                 if not original or not ((disk and Path(disk).is_file()) or tx.get("base64")):
-                    raise ValueError("Brak pliku tekstury: " + original)
+                    raise ValueError(self._tr('Brak pliku tekstury: ', 'Missing texture: ') + original)
                 name = original
                 i = 1
                 while name.casefold() in used_tex:
@@ -3530,13 +3646,13 @@ class DesktopApi:
             tracks = payload.get("audioItems") or []
             audio = manifest.get("audio") or []
             if len(audio) != len(tracks):
-                raise ValueError("Lista audio nie zgadza się z manifestem.")
+                raise ValueError(self._tr('Lista audio nie zgadza się z manifestem.', 'Audio list does not match the manifest.'))
             used = set()
             for item, track in zip(audio, tracks):
                 original = _sanitize_filename_py(str(track.get("filename") or ""), "")
                 disk = _clean_pasted_path(track.get("diskPath") or "")
                 if not original or not ((disk and Path(disk).is_file()) or track.get("base64")):
-                    raise ValueError("Brak pliku audio: " + original)
+                    raise ValueError(self._tr('Brak pliku audio: ', 'Missing audio file: ') + original)
                 name = original
                 i = 1
                 while name.casefold() in used:
@@ -3652,7 +3768,8 @@ class DesktopApi:
                     True,
                     5,
                     "metadata",
-                    "Zapisywanie manifestu wolfmod.json, reguł i okładki...",
+                    self._tr('Zapisywanie manifestu wolfmod.json, reguł i okładki...',
+                        'Saving wolfmod.json, rules and cover...'),
                     "wolfmod.json",
                     0,
                     total_files,
@@ -3673,9 +3790,9 @@ class DesktopApi:
                             continue
                         disk_p = _clean_pasted_path(tx.get("diskPath") or "")
                         if disk_p and Path(disk_p).is_file():
-                            _write_disk_tracked(zf, disk_p, f"textures/{fname}", "textures", "Pakowanie tekstur 2D...")
+                            _write_disk_tracked(zf, disk_p, f"textures/{fname}", "textures", self._tr('Pakowanie tekstur 2D...', 'Packing 2D textures...'))
                         elif tx.get("base64"):
-                            _write_bytes_tracked(zf, f"textures/{fname}", base64.b64decode(tx["base64"]), "textures", "Pakowanie tekstur 2D...")
+                            _write_bytes_tracked(zf, f"textures/{fname}", base64.b64decode(tx["base64"]), "textures", self._tr('Pakowanie tekstur 2D...', 'Packing 2D textures...'))
                         done_files += 1
 
                     for au in tracks:
@@ -3685,9 +3802,9 @@ class DesktopApi:
                             continue
                         disk_p = _clean_pasted_path(au.get("diskPath") or "")
                         if disk_p and Path(disk_p).is_file():
-                            _write_disk_tracked(zf, disk_p, f"audio/{fname}", "audio", "Pakowanie ścieżek audio...")
+                            _write_disk_tracked(zf, disk_p, f"audio/{fname}", "audio", self._tr('Pakowanie ścieżek audio...', 'Packing audio tracks...'))
                         elif au.get("base64"):
-                            _write_bytes_tracked(zf, f"audio/{fname}", base64.b64decode(au["base64"]), "audio", "Pakowanie ścieżek audio...")
+                            _write_bytes_tracked(zf, f"audio/{fname}", base64.b64decode(au["base64"]), "audio", self._tr('Pakowanie ścieżek audio...', 'Packing audio tracks...'))
                         done_files += 1
 
                     for mv in movie_items:
@@ -3697,9 +3814,9 @@ class DesktopApi:
                             continue
                         disk_p = _clean_pasted_path(mv.get("diskPath") or "")
                         if disk_p and Path(disk_p).is_file():
-                            _write_disk_tracked(zf, disk_p, f"movies/{rel}", "movies", "Pakowanie klipów MP4...")
+                            _write_disk_tracked(zf, disk_p, f"movies/{rel}", "movies", self._tr('Pakowanie klipów MP4...', 'Packing MP4 clips...'))
                         elif mv.get("base64"):
-                            _write_bytes_tracked(zf, f"movies/{rel}", base64.b64decode(mv["base64"]), "movies", "Pakowanie klipów MP4...")
+                            _write_bytes_tracked(zf, f"movies/{rel}", base64.b64decode(mv["base64"]), "movies", self._tr('Pakowanie klipów MP4...', 'Packing MP4 clips...'))
                         done_files += 1
 
                     for pk in pak_items:
@@ -3709,9 +3826,9 @@ class DesktopApi:
                             continue
                         disk_p = _clean_pasted_path(pk.get("diskPath") or "")
                         if disk_p and Path(disk_p).is_file():
-                            _write_disk_tracked(zf, disk_p, f"paks/{fname}", "paks", "Pakowanie paczek ~mods (.pak)...")
+                            _write_disk_tracked(zf, disk_p, f"paks/{fname}", "paks", self._tr('Pakowanie paczek ~mods (.pak)...', 'Packing ~mods packages (.pak)...'))
                         elif pk.get("base64"):
-                            _write_bytes_tracked(zf, f"paks/{fname}", base64.b64decode(pk["base64"]), "paks", "Pakowanie paczek ~mods (.pak)...")
+                            _write_bytes_tracked(zf, f"paks/{fname}", base64.b64decode(pk["base64"]), "paks", self._tr('Pakowanie paczek ~mods (.pak)...', 'Packing ~mods packages (.pak)...'))
                         done_files += 1
 
                     for tx_item in text_items:
@@ -3721,18 +3838,18 @@ class DesktopApi:
                             continue
                         disk_p = _clean_pasted_path(tx_item.get("diskPath") or "")
                         if disk_p and Path(disk_p).is_file():
-                            _write_disk_tracked(zf, disk_p, f"texts/{rel}", "texts", "Pakowanie tekstów i dialogów...")
+                            _write_disk_tracked(zf, disk_p, f"texts/{rel}", "texts", self._tr('Pakowanie tekstów i dialogów...', 'Packing text and dialogue...'))
                         elif tx_item.get("contentJson"):
-                            _write_bytes_tracked(zf, f"texts/{rel}", str(tx_item["contentJson"]).encode("utf-8"), "texts", "Pakowanie tekstów i dialogów...")
+                            _write_bytes_tracked(zf, f"texts/{rel}", str(tx_item["contentJson"]).encode("utf-8"), "texts", self._tr('Pakowanie tekstów i dialogów...', 'Packing text and dialogue...'))
                         elif tx_item.get("base64"):
-                            _write_bytes_tracked(zf, f"texts/{rel}", base64.b64decode(tx_item["base64"]), "texts", "Pakowanie tekstów i dialogów...")
+                            _write_bytes_tracked(zf, f"texts/{rel}", base64.b64decode(tx_item["base64"]), "texts", self._tr('Pakowanie tekstów i dialogów...', 'Packing text and dialogue...'))
                         done_files += 1
 
                 self._set_package_progress(
                     True,
                     94,
                     "verify",
-                    "Weryfikacja integralności archiwum .wolfmod...",
+                    self._tr('Weryfikacja integralności archiwum .wolfmod...', 'Verifying .wolfmod archive integrity...'),
                     target_path.name,
                     total_files,
                     total_files,
@@ -3744,19 +3861,20 @@ class DesktopApi:
                         for entry in manifest.get(kind) or []:
                             member = kind+"/"+entry["file"]
                             if check_zip.getinfo(member).file_size == 0:
-                                raise ValueError("Pusty plik: "+member)
+                                raise ValueError(self._tr('Pusty plik: ', 'Empty file: ')+member)
                     for t_entry in manifest.get("texts") or []:
                         rel = str(t_entry.get("file") or "").replace("\\", "/").lstrip("/")
                         if rel:
                             member = "texts/" + rel
                             if check_zip.getinfo(member).file_size == 0:
-                                raise ValueError("Pusty plik tekstu: " + member)
+                                raise ValueError(self._tr('Pusty plik tekstu: ', 'Empty text file: ') + member)
 
                 self._set_package_progress(
                     True,
                     98,
                     "finalize",
-                    "Zapisywanie gotowej paczki i powiadamianie Wolf Mod Loadera..." if wml_copied_path else "Zapisywanie gotowej paczki na dysku...",
+                    self._tr('Zapisywanie gotowej paczki i powiadamianie Wolf Mod Loadera...',
+                        'Saving the package and notifying Wolf Mod Loader...') if wml_copied_path else self._tr('Zapisywanie gotowej paczki na dysku...', 'Saving package to disk...'),
                     target_path.name,
                     total_files,
                     total_files,
@@ -3790,9 +3908,10 @@ class DesktopApi:
                 except Exception:
                     pass
             msg = (
-                f"Zapisano i wysłano paczkę .wolfmod do biblioteki Wolf Mod Loadera: {target_path} ({size_kb} KB)"
+                self._tr('Zapisano i wysłano paczkę .wolfmod do biblioteki Wolf Mod Loadera: {} ({} KB)',
+                    'Saved and sent the .wolfmod package to Wolf Mod Loader: {} ({} KB)').format(target_path, size_kb)
                 if wml_copied_path
-                else f"Wygenerowano paczkę .wolfmod: {target_path} ({size_kb} KB)"
+                else self._tr('Wygenerowano paczkę .wolfmod: {} ({} KB)', 'Generated .wolfmod package: {} ({} KB)').format(target_path, size_kb)
             )
             return {
                 "ok": True,
@@ -3802,11 +3921,13 @@ class DesktopApi:
                 "message": msg,
             }
         except PermissionError:
-            return {"ok": False, "message": "Brak uprawnień do zapisu paczki .wolfmod w wybranym folderze (lub plik jest otwarty w innym programie)."}
+            return {"ok": False, "message": self._tr('Brak uprawnień do zapisu paczki .wolfmod w wybranym folderze (lub plik jest otwarty w innym programie).',
+                'Cannot write the .wolfmod package in the selected folder. Check permissions and whether the file is in use.')}
         except OSError as exc:
-            return {"ok": False, "message": f"Błąd zapisu na dysku podczas pakowania .wolfmod (sprawdź wolne miejsce i ścieżkę): {exc}"}
+            return {"ok": False, "message": self._tr('Błąd zapisu na dysku podczas pakowania .wolfmod (sprawdź wolne miejsce i ścieżkę): {}',
+                'Disk write failed during .wolfmod packaging. Check free space and the path: {}').format(exc)}
         except Exception as exc:
-            return {"ok": False, "message": f"Błąd tworzenia paczki .wolfmod: {exc}"}
+            return {"ok": False, "message": self._tr('Błąd tworzenia paczki .wolfmod: {}', 'Could not build .wolfmod package: {}').format(exc)}
         finally:
             self._set_package_progress(False, 100, "done", "")
 
@@ -3845,14 +3966,16 @@ class DesktopApi:
         }
 
     def pick_oodle_dll(self):
-        chosen = self.pick_file("Wskaż bibliotekę oo2core_9_win64.dll (np. z FModel\\Output\\.data)", "Oodle DLL", "*.dll")
+        chosen = self.pick_file(self._tr('Wskaż bibliotekę oo2core_9_win64.dll (np. z FModel\\Output\\.data)',
+            'Select oo2core_9_win64.dll (e.g. from FModel\\Output\\.data)'), "Oodle DLL", "*.dll")
         if not chosen:
             return {"ok": False, "cancelled": True, "path": None}
         self.save_user_prefs({"oodleDllPath": chosen})
         return {"ok": True, "path": chosen}
 
     def pick_vgmstream_exe(self):
-        chosen = self.pick_file("Wskaż vgmstream-cli.exe (opcjonalnie do BinkA / Wwise .wem / CRI .hca)", "vgmstream CLI", "*.exe")
+        chosen = self.pick_file(self._tr('Wskaż vgmstream-cli.exe (opcjonalnie do BinkA / Wwise .wem / CRI .hca)',
+            'Select vgmstream-cli.exe (optional for BinkA / Wwise .wem / CRI .hca)'), "vgmstream CLI", "*.exe")
         if not chosen:
             return {"ok": False, "cancelled": True, "path": None}
         self.save_user_prefs({"vgmstreamPath": chosen})
@@ -3973,7 +4096,8 @@ class DesktopApi:
         if not paks_dir and not movies_dir:
             return {
                 "ok": False,
-                "message": "Nie znaleziono folderu Content\\Paks ani Content\\Movies. Wskaż główny folder gry (np. Drunken Goddess Reflux lub PUKEY_GODDESS_SHOT_TRICK).",
+                "message": self._tr('Nie znaleziono folderu Content\\Paks ani Content\\Movies. Wskaż główny folder gry (np. Drunken Goddess Reflux lub PUKEY_GODDESS_SHOT_TRICK).',
+                    'Could not find Content\\Paks or Content\\Movies. Select the game root or Binaries\\Win64.'),
                 "archives": [],
                 "assets": [],
             }
@@ -3985,7 +4109,7 @@ class DesktopApi:
         assets: list[dict] = []
         seen_ids: set[str] = set()
         warnings: list[str] = []
-        needs_oodle = False
+        pak_oodle = io_oodle = False
 
         # 1. Loose MP4s and loose assets in Content/Movies
         if movies_dir and movies_dir.exists():
@@ -4023,7 +4147,7 @@ class DesktopApi:
                 loose_count += 1
             if loose_count > 0:
                 archives_info.append({
-                    "name": "Content/Movies (luźne pliki)",
+                    "name": self._tr('Content/Movies (luźne pliki)', 'Content/Movies (loose files)'),
                     "kind": "loose",
                     "sizeMb": 0,
                     "entriesCount": loose_count,
@@ -4072,7 +4196,7 @@ class DesktopApi:
                 loose_loc_count += 1
             if loose_loc_count > 0:
                 archives_info.append({
-                    "name": "Content/Localization (luźne pliki)",
+                    "name": self._tr('Content/Localization (luźne pliki)', 'Content/Localization (loose files)'),
                     "kind": "loose",
                     "sizeMb": 0,
                     "entriesCount": loose_loc_count,
@@ -4087,7 +4211,7 @@ class DesktopApi:
                     reader = UEPakReader(pak_file)
                     reader.parse()
                     if any("oodle" in m.lower() for m in reader.compression_methods):
-                        needs_oodle = True
+                        pak_oodle = True
                     archives_info.append({
                         "name": pak_file.name,
                         "kind": "pak",
@@ -4100,7 +4224,7 @@ class DesktopApi:
                         "status": "ENCRYPTED" if reader.index_encrypted else "OK",
                     })
                     if reader.index_encrypted:
-                        warnings.append(f"{pak_file.name}: indeks jest zaszyfrowany AES.")
+                        warnings.append(self._tr('{}: indeks jest zaszyfrowany AES.', '{}: the index is AES encrypted.').format(pak_file.name))
                     for entry in reader.entries:
                         vpath = entry["vpath"]
                         aid = f"pak::{pak_file.name}::{vpath.lower()}"
@@ -4160,7 +4284,7 @@ class DesktopApi:
                     io_reader = UEIoStoreReader(utoc_file, ucas_file)
                     io_reader.parse()
                     if any("oodle" in m.lower() for m in io_reader.compression_methods):
-                        needs_oodle = True
+                        io_oodle = True
                     archives_info.append({
                         "name": f"{utoc_file.name} + .ucas",
                         "kind": "utoc",
@@ -4174,11 +4298,12 @@ class DesktopApi:
                         "status": "ENCRYPTED" if io_reader.is_encrypted else "OK",
                     })
                     if io_reader.is_encrypted:
-                        warnings.append(f"{utoc_file.name}: kontener IoStore jest zaszyfrowany AES.")
+                        warnings.append(self._tr('{}: kontener IoStore jest zaszyfrowany AES.', '{}: the IoStore container is AES encrypted.').format(utoc_file.name))
                     elif io_reader.entry_count > 0 and not io_reader.files:
                         detail = f" ({io_reader.dir_index_error})" if io_reader.dir_index_error else ""
                         warnings.append(
-                            f"{utoc_file.name}: wykryto {io_reader.entry_count} chunków (TocVersion={io_reader.version}), ale nie odczytano drzewa DirectoryIndex{detail}."
+                            self._tr('{}: wykryto {} chunków (TocVersion={}), ale nie odczytano drzewa DirectoryIndex{}.',
+                                '{}: found {} chunks (TocVersion={}) but could not read DirectoryIndex{}.').format(utoc_file.name, io_reader.entry_count, io_reader.version, detail)
                         )
                     for fentry in io_reader.files:
                         vpath = fentry["vpath"]
@@ -4225,9 +4350,15 @@ class DesktopApi:
                     warnings.append(f"{utoc_file.name}: {exc}")
 
         retoc_path = _find_retoc_exe(game_dir)
-        if needs_oodle and not oodle_path and not retoc_path:
+        repak_path = _find_repak_exe()
+        if pak_oodle and not oodle_path and not repak_path:
+            warnings.append(self._tr(
+                "Kompresja Oodle w .pak wymaga oo2core_9_win64.dll lub repak.exe.",
+                "Oodle-compressed .pak files require oo2core_9_win64.dll or repak.exe."))
+        if io_oodle and not oodle_path and not retoc_path:
             warnings.append(
-                "Wykryto kompresję Oodle w archiwach UE5 - wskaż plik oo2core_9_win64.dll lub umieść Wolf Mod Loader (retoc.exe) obok WMS, aby rozpakować zasoby z .ucas."
+                self._tr('Wykryto kompresję Oodle w archiwach UE5 - wskaż plik oo2core_9_win64.dll lub umieść Wolf Mod Loader (retoc.exe) obok WMS, aby rozpakować zasoby z .ucas.',
+                    'UE5 Oodle compression detected. Select oo2core_9_win64.dll or place Wolf Mod Loader (retoc.exe) beside WMS to extract .ucas assets.')
             )
 
         text_assets = [a for a in assets if a["category"] == "text"]
@@ -4268,7 +4399,8 @@ class DesktopApi:
             "oodlePath": oodle_path,
             "retocPath": retoc_path,
             "vgmstreamPath": vgm_path,
-            "needsOodle": needs_oodle,
+            "needsOodle": pak_oodle or io_oodle,
+            "repakPath": repak_path,
             "archives": archives_info,
             "counts": counts,
             "availableTextCultures": game_cultures if game_cultures else all_cultures,
@@ -4291,7 +4423,8 @@ class DesktopApi:
         """
         with self._task_lock:
             if self._task["running"]:
-                return {"ok": False, "message": "Trwa inne zadanie — poczekaj chwilę lub kliknij Zatrzymaj."}
+                return {"ok": False, "message": self._tr('Trwa inne zadanie — poczekaj chwilę lub kliknij Zatrzymaj.',
+                    'Another task is running. Wait or click Stop.')}
 
         game_dir = _clean_pasted_path(payload.get("gameDir") or "") or getattr(self, "_last_scan_game_dir", "")
         project_root_str = _clean_pasted_path(payload.get("projectRoot") or "")
@@ -4300,7 +4433,8 @@ class DesktopApi:
             wp = prefs.get("workspacePaths") if isinstance(prefs.get("workspacePaths"), dict) else {}
             project_root_str = _clean_pasted_path(wp.get("projectRoot") or "")
         if not project_root_str:
-            return {"ok": False, "message": "Wskaż lub utwórz najpierw folder projektu (utworzy foldery 01_..06_)."}
+            return {"ok": False, "message": self._tr('Wskaż lub utwórz najpierw folder projektu (utworzy foldery 01_..06_).',
+                'Select or create a project folder first (creates folders 01–10).')}
 
         mode = str(payload.get("mode") or "all").strip().lower()
         selected_ids = set(payload.get("assetIds") or [])
@@ -4320,7 +4454,7 @@ class DesktopApi:
         # Ensure ecosystem 01..10 directories exist and wire prefs immediately
         ws_res = self.create_workspace_folders(project_root_str)
         if not ws_res.get("ok"):
-            return {"ok": False, "message": ws_res.get("message") or "Nie udało się utworzyć folderów 01–10."}
+            return {"ok": False, "message": ws_res.get("message") or self._tr('Nie udało się utworzyć folderów 01–10.', 'Could not create folders 01–10.')}
 
         orig_dir = Path(ws_res["origDir"])
         textures_dir = Path(ws_res["texturesDir"])
@@ -4349,7 +4483,7 @@ class DesktopApi:
         if not cached_map:
             scan_res = self.scan_game_archives({"gameDir": game_dir})
             if not scan_res.get("ok"):
-                return {"ok": False, "message": scan_res.get("message") or "Błąd skanowania archiwów gry."}
+                return {"ok": False, "message": scan_res.get("message") or self._tr('Błąd skanowania archiwów gry.', 'Could not scan game archives.')}
             cached_map = getattr(self, "_last_scan_assets", {}) or {}
 
         all_assets = list(cached_map.values())
@@ -4395,7 +4529,8 @@ class DesktopApi:
         if mode == "texts" and not targets:
             return {
                 "ok": False,
-                "message": "Brak plików tekstowych pasujących do wybranego języka lub filtra (techniczne pliki Engine.locres są domyślnie pomijane). Zmień wybór języka lub zaznacz opcję dołączenia plików silnika UE.",
+                "message": self._tr('Brak plików tekstowych pasujących do wybranego języka lub filtra (techniczne pliki Engine.locres są domyślnie pomijane). Zmień wybór języka lub zaznacz opcję dołączenia plików silnika UE.',
+                    'No text files match this language or filter. Technical Engine.locres files are excluded.'),
             }
 
         prefs = self.load_user_prefs()
@@ -4409,7 +4544,7 @@ class DesktopApi:
         self._set_task(
             running=True,
             progress=3,
-            message=f"Start ekstrakcji ({mode}) -> {project_root_str}...",
+            message=self._tr('Start ekstrakcji ({}) -> {}...', 'Starting extraction ({}) → {}...').format(mode, project_root_str),
             logs=[],
             error=None,
             analysis=None,
@@ -4417,7 +4552,14 @@ class DesktopApi:
 
         def worker():
             try:
-                oodle = _OodleDecompressor(oodle_path) if oodle_path else None
+                try:
+                    oodle = _OodleDecompressor(oodle_path) if oodle_path else None
+                except (OSError, AttributeError) as exc:
+                    # A DLL can exist but be unusable (wrong architecture or missing export).
+                    oodle = None
+                    self._append_log(self._tr(
+                        f"[UWAGA] Nie można załadować Oodle. Próba użycia narzędzi zapasowych: {exc}",
+                        f"[WARNING] Could not load Oodle. Trying fallback tools: {exc}"))
                 pak_cache: dict[str, UEPakReader] = {}
                 utoc_cache: dict[str, UEIoStoreReader] = {}
 
@@ -4487,26 +4629,26 @@ class DesktopApi:
                 cnt_tex = sum(1 for a in targets if a["category"] == "texture")
                 cnt_vid = sum(1 for a in targets if a["category"] == "video")
                 cnt_txt = sum(1 for a in targets if a["category"] == "text")
-                lang_note = f" | język={','.join(sorted(selected_text_cultures))}" if selected_text_cultures else ""
+                lang_note = self._tr(' | język={}', ' / language={}').format(','.join(sorted(selected_text_cultures))) if selected_text_cultures else ""
                 self._append_log(
-                    f"[EKSTRAKTOR] Celów: {len(targets)} (audio={cnt_audio}, tex={cnt_tex}, mp4={cnt_vid}, txt={cnt_txt}{lang_note}) | "
-                    f"Oodle: {'OK' if oodle else 'BRAK'} | vgmstream: {'OK' if vgm_path else 'brak'} | "
-                    f"binkadec: {'OK' if binkadec_path else 'brak'} | retoc: {'OK' if retoc_path else 'brak'} | "
-                    f"FFmpeg: {'OK' if ff else 'BRAK'}"
+                    self._tr('[EKSTRAKTOR] Celów: {} (audio={}, tex={}, mp4={}, txt={}{}) | Oodle: {} | vgmstream: {} | binkadec: {} | retoc: {} | FFmpeg: {}',
+                        '[EXTRACTOR] Targets: {} (audio={}, textures={}, mp4={}, text={}{}) / Oodle: {} / vgmstream: {} / binkadec: {} / retoc: {} / FFmpeg: {}').format(len(targets), cnt_audio, cnt_tex, cnt_vid, cnt_txt, lang_note, 'OK' if oodle else self._tr('BRAK', 'missing'), 'OK' if vgm_path else self._tr('brak', 'missing'), 'OK' if binkadec_path else self._tr('brak', 'missing'), 'OK' if retoc_path else self._tr('brak', 'missing'), 'OK' if ff else self._tr('BRAK', 'missing'))
                 )
 
                 needs_oodle_targets = any(
-                    a.get("sourceType") == "utoc" or "oodle" in str(a.get("compression") or "").lower()
+                    a.get("sourceType") == "utoc"
                     for a in targets
                 )
                 if not oodle and needs_oodle_targets:
                     if retoc_path:
                         self._append_log(
-                            f"[INFO] Brak oo2core_9_win64.dll — używam wykrytego retoc.exe ({Path(retoc_path).name}) jako zapasowego rozpakowywacza .ucas."
+                            self._tr('[INFO] Brak oo2core_9_win64.dll — używam wykrytego retoc.exe ({}) jako zapasowego rozpakowywacza .ucas.',
+                                '[INFO] Missing oo2core_9_win64.dll. Using retoc.exe ({}) as the .ucas fallback.').format(Path(retoc_path).name)
                         )
                     else:
                         self._append_log(
-                            "[UWAGA] Brak biblioteki oo2core_9_win64.dll (Oodle) ani retoc.exe — wskaż oo2core_9_win64.dll (np. z FModel\\Output\\.data), aby rozpakować zasoby z .ucas."
+                            self._tr('[UWAGA] Brak biblioteki oo2core_9_win64.dll (Oodle) ani retoc.exe — wskaż oo2core_9_win64.dll (np. z FModel\\Output\\.data), aby rozpakować zasoby z .ucas.',
+                                '[WARNING] Neither oo2core_9_win64.dll (Oodle) nor retoc.exe was found. Select oo2core_9_win64.dll (e.g. FModel\\Output\\.data) to extract .ucas assets.')
                         )
 
                 def _get_retoc_dir(utoc_str: str) -> Path | None:
@@ -4518,7 +4660,8 @@ class DesktopApi:
                     tmp_dir = Path(tempfile.mkdtemp(prefix="wms_retoc_"))
                     retoc_temp_roots.append(tmp_dir)
                     out_dir = tmp_dir / "unpacked"
-                    self._append_log(f"[RETOC] Rozpakowywanie {Path(utoc_str).name} (może potrwać kilkanaście sekund)...")
+                    self._append_log(self._tr('[RETOC] Rozpakowywanie {} (może potrwać kilkanaście sekund)...',
+                        '[RETOC] Unpacking {}. This can take a few seconds...').format(Path(utoc_str).name))
                     creationflags = 0x08000000 if os.name == "nt" else 0
                     try:
                         proc = subprocess.run(
@@ -4533,9 +4676,9 @@ class DesktopApi:
                             return out_dir
                         err_txt = (proc.stderr or proc.stdout or b"").decode("utf-8", errors="replace").strip()
                         if err_txt:
-                            self._append_log(f"[RETOC BŁĄD] {err_txt[:300]}")
+                            self._append_log(self._tr('[RETOC BŁĄD] {}', '[RETOC ERROR] {}').format(err_txt[:300]))
                     except Exception as exc:
-                        self._append_log(f"[RETOC BŁĄD] {exc}")
+                        self._append_log(self._tr('[RETOC BŁĄD] {}', '[RETOC ERROR] {}').format(exc))
                     retoc_unpacked_dirs[utoc_str] = Path("")
                     return None
 
@@ -4570,7 +4713,7 @@ class DesktopApi:
                     if self._cancel_event.is_set():
                         self._set_task(
                             running=False,
-                            message=f"Przerwano ekstrakcję po {idx - 1}/{len(targets)} zasobach.",
+                            message=self._tr('Przerwano ekstrakcję po {}/{} zasobach.', 'Extraction stopped after {}/{} assets.').format(idx - 1, len(targets)),
                             error=None,
                         )
                         return
@@ -4627,7 +4770,7 @@ class DesktopApi:
                     except Exception as exc:
                         stats["errors"] += 1
                         if stats["errors"] <= 20:
-                            self._append_log(f"[BŁĄD] {fname}: {exc}")
+                            self._append_log(self._tr('[BŁĄD] {}: {}', '[ERROR] {}: {}').format(fname, exc))
                         continue
 
                     if not payload_bytes and not bulk_bytes:
@@ -4687,7 +4830,7 @@ class DesktopApi:
                                     if _UE_TEX_FMT_RE.search(payload_bytes or b""):
                                         failed_textures.append(f"{vpath}: {t_msg}")
                                         if len(failed_textures) <= 10:
-                                            self._append_log(f"[POMINIĘTO TEX] {fname}: {t_msg}")
+                                            self._append_log(self._tr('[POMINIĘTO TEX] {}: {}', '[SKIPPED TEXTURE] {}: {}').format(fname, t_msg))
                             else:
                                 (out_folder / f"{stem}.uasset").write_bytes(payload_bytes or b"")
                                 if bulk_bytes:
@@ -4721,7 +4864,8 @@ class DesktopApi:
                                         stats["audioRaw"] += 1
                                         if stats["audioRaw"] <= 20:
                                             self._append_log(
-                                                f"[AUDIO-RAW -> 06_/06_Surowe_Banki] {ep.name} (zapisano surowy BinkA/stream — brak dekodera lub wariant BA2)"
+                                                self._tr('[AUDIO-RAW -> 06_/06_Surowe_Banki] {} (zapisano surowy BinkA/stream — brak dekodera lub wariant BA2)',
+                                                    '[RAW AUDIO → 06_/06_Surowe_Banki] {} (saved raw BinkA stream, decoder unavailable or unsupported variant)').format(ep.name)
                                             )
                             else:
                                 stats["skipped"] += 1
@@ -4730,7 +4874,8 @@ class DesktopApi:
                                     p_len = len(payload_bytes or b"")
                                     b_len = len(bulk_bytes or b"")
                                     self._append_log(
-                                        f"[POMINIĘTO AUDIO] {fname} (uasset={p_len}B, ubulk={b_len}B — brak sygnatury UEBA/1FCB/OggS/RIFF)"
+                                        self._tr('[POMINIĘTO AUDIO] {} (uasset={}B, ubulk={}B — brak sygnatury UEBA/1FCB/OggS/RIFF)',
+                                            '[SKIPPED AUDIO] {} (uasset={}B, ubulk={}B, no UEBA/1FCB/OggS/RIFF signature)').format(fname, p_len, b_len)
                                     )
 
                         elif cat == "text":
@@ -4752,14 +4897,14 @@ class DesktopApi:
                                 stats["textsExtracted"] += 1
                                 stats["textEntriesCount"] += len(extracted_doc["entries"])
                                 self._append_log(
-                                    f"[TEKST -> 09_] {rel_txt}.json ({len(extracted_doc['entries'])} wpisów, {extracted_doc.get('sourceType')})"
+                                    self._tr('[TEKST -> 09_] {}.json ({} wpisów, {})', '[TEXT → 09_] {}.json ({} entries, {})').format(rel_txt, len(extracted_doc['entries']), extracted_doc.get('sourceType'))
                                 )
                             else:
                                 stats["skipped"] += 1
                     except Exception as item_exc:
                         stats["errors"] += 1
                         if stats["errors"] <= 25:
-                            self._append_log(f"[BŁĄD] {fname}: {item_exc}")
+                            self._append_log(self._tr('[BŁĄD] {}: {}', '[ERROR] {}: {}').format(fname, item_exc))
 
                 # Demux embedded voice/audio tracks from MP4 clips (crucial for finding Fam's voice lines!)
                 if demux_mp4_audio and mode in {"all", "audio", "mp4_demux", "videos"} and ff:
@@ -4781,10 +4926,10 @@ class DesktopApi:
                     if mp4_pool:
                         demux_dir = audio_dir / "05_Audio_Z_MP4"
                         demux_dir.mkdir(parents=True, exist_ok=True)
-                        self._append_log(f"--- Demux audio z {len(mp4_pool)} klipów MP4 ---")
+                        self._append_log(self._tr('--- Demux audio z {} klipów MP4 ---', 'Extracting audio from {} MP4 clips').format(len(mp4_pool)))
                         for m_idx, mp4_p in enumerate(mp4_pool, 1):
                             if self._cancel_event.is_set():
-                                self._set_task(running=False, message="Przerwano demux audio z MP4.", error=None)
+                                self._set_task(running=False, message=self._tr('Przerwano demux audio z MP4.', 'MP4 audio extraction stopped.'), error=None)
                                 return
                             pct = 86 + int((m_idx / max(1, len(mp4_pool))) * 12)
                             self._set_task(progress=min(99, pct), message=f"[Demux {m_idx}/{len(mp4_pool)}] {mp4_p.name}")
@@ -4805,23 +4950,21 @@ class DesktopApi:
                 self._mirror_text_subfolders(texts_dir, ready_texts_dir)
                 MEDIA_SERVER.allow_path(Path(project_root_str))
                 summary = (
-                    f"Gotowe! Wideo MP4: {stats['videos']} (01_), "
-                    f"Tekstury PNG: {stats['texturesPng']} (05_ + lustro 08_), "
-                    f"Audio z gry: {stats['audioDecoded']} + z MP4: {stats['audioFromMp4']} (06_ + lustro 07_), "
-                    f"Teksty: {stats['textsExtracted']} plików / {stats['textEntriesCount']} wpisów (09_ + lustro 10_)."
+                    self._tr('Gotowe! Wideo MP4: {} (01_), Tekstury PNG: {} (05_ + lustro 08_), Audio z gry: {} + z MP4: {} (06_ + lustro 07_), Teksty: {} plików / {} wpisów (09_ + lustro 10_).',
+                        'Done. MP4 videos: {} (01_), PNG textures: {} (05_ mirrored to 08_), game audio: {} plus {} from MP4 (06_ mirrored to 07_), text: {} files / {} entries (09_ mirrored to 10_).').format(stats['videos'], stats['texturesPng'], stats['audioDecoded'], stats['audioFromMp4'], stats['textsExtracted'], stats['textEntriesCount'])
                 )
                 if failed_textures:
-                    summary += f" Nieudane konwersje tekstur: {len(failed_textures)}."
+                    summary += self._tr(' Nieudane konwersje tekstur: {}.', ' Failed texture conversions: {}.').format(len(failed_textures))
                     report = ref_catalog_dir / "texture_decode_errors.txt"
                     try:
                         report.write_text("\n".join(failed_textures) + "\n", encoding="utf-8")
-                        self._append_log(f"[TEKSTURY] {report}")
+                        self._append_log(self._tr(f"[TEKSTURY] {report}", f"[TEXTURES] {report}"))
                     except OSError as exc:
-                        self._append_log(f"[TEKSTURY] {exc}")
+                        self._append_log(self._tr(f"[TEKSTURY] {exc}", f"[TEXTURES] {exc}"))
                 if stats["audioRaw"] > 0:
-                    summary += f" Surowe banki (06_Surowe_Banki): {stats['audioRaw']}."
+                    summary += self._tr(' Surowe banki (06_Surowe_Banki): {}.', ' Raw banks (06_Surowe_Banki): {}.').format(stats['audioRaw'])
                 if stats["errors"] > 0:
-                    summary += f" Pominięto/błędy: {stats['errors']}."
+                    summary += self._tr(' Pominięto/błędy: {}.', ' Skipped or failed: {}.').format(stats['errors'])
                 self._set_task(
                     running=False,
                     progress=100,
@@ -4841,13 +4984,14 @@ class DesktopApi:
                     },
                 )
             except Exception as exc:
-                self._set_task(running=False, progress=0, message=f"Błąd ekstrakcji: {exc}", error=str(exc))
+                self._set_task(running=False, progress=0, message=self._tr('Błąd ekstrakcji: {}', 'Extraction error: {}').format(exc), error=str(exc))
             finally:
                 for tmp_r in locals().get("retoc_temp_roots", []):
                     shutil.rmtree(tmp_r, ignore_errors=True)
 
         threading.Thread(target=worker, daemon=True).start()
-        return {"ok": True, "message": "Rozpoczęto ekstrakcję zasobów gry do folderów 01–10..."}
+        return {"ok": True, "message": self._tr('Rozpoczęto ekstrakcję zasobów gry do folderów 01–10...',
+            'Started extracting game assets to folders 01–10...')}
 
     def import_fmodel_export_folder(self, payload: dict):
         """
@@ -4856,12 +5000,13 @@ class DesktopApi:
         """
         src_str = _clean_pasted_path(payload.get("fmodelDir") or "")
         if not src_str:
-            src_str = self.pick_folder("Wskaż folder eksportu z FModel (np. Output\\Exports)") or ""
+            src_str = self.pick_folder(self._tr('Wskaż folder eksportu z FModel (np. Output\\Exports)',
+                'Select the FModel export folder (e.g. Output\\Exports)')) or ""
         if not src_str:
-            return {"ok": False, "cancelled": True, "message": "Anulowano wybór folderu FModel."}
+            return {"ok": False, "cancelled": True, "message": self._tr('Anulowano wybór folderu FModel.', 'FModel folder selection canceled.')}
         src_root = Path(src_str)
         if not src_root.exists() or not src_root.is_dir():
-            return {"ok": False, "message": "Wskazany folder FModel nie istnieje."}
+            return {"ok": False, "message": self._tr('Wskazany folder FModel nie istnieje.', 'FModel folder does not exist.')}
 
         project_root_str = _clean_pasted_path(payload.get("projectRoot") or "")
         if not project_root_str:
@@ -4869,11 +5014,12 @@ class DesktopApi:
             wp = prefs.get("workspacePaths") if isinstance(prefs.get("workspacePaths"), dict) else {}
             project_root_str = _clean_pasted_path(wp.get("projectRoot") or "")
         if not project_root_str:
-            return {"ok": False, "message": "Wskaż lub utwórz najpierw folder projektu (01_..08_)."}
+            return {"ok": False, "message": self._tr('Wskaż lub utwórz najpierw folder projektu (01_..08_).',
+                'Select or create a project folder first (01–08).')}
 
         ws_res = self.create_workspace_folders(project_root_str)
         if not ws_res.get("ok"):
-            return {"ok": False, "message": ws_res.get("message") or "Nie udało się przygotować folderów 01–08."}
+            return {"ok": False, "message": ws_res.get("message") or self._tr('Nie udało się przygotować folderów 01–08.', 'Could not prepare folders 01–08.')}
 
         orig_dir = Path(ws_res["origDir"])
         textures_dir = Path(ws_res["texturesDir"])
@@ -4951,7 +5097,7 @@ class DesktopApi:
             "readyAudioDir": str(ready_audio_dir),
             "textsDir": str(texts_dir),
             "readyTextsDir": str(ready_texts_dir),
-            "message": f"Zaimportowano z FModel: {copied_mp4} MP4 (01_), {copied_tex} grafik (05_ + lustro 08_), {copied_audio} audio (06_ + lustro 07_).",
+            "message": self._tr(f"Zaimportowano z FModel: {copied_mp4} MP4 (01_), {copied_tex} grafik (05_ + lustro 08_), {copied_audio} audio (06_ + lustro 07_).", f"Imported from FModel: {copied_mp4} MP4 (01_), {copied_tex} images (05_ mirrored to 08_), {copied_audio} audio files (06_ mirrored to 07_)."),
         }
 
     # ------------------------------------------------------------------
@@ -4966,7 +5112,7 @@ class DesktopApi:
         if not ready_clean and orig_clean:
             ready_clean = str(Path(orig_clean).parent / "10_Gotowe_Teksty")
         if not orig_clean:
-            return {"ok": False, "origTextsDir": "", "readyTextsDir": "", "files": [], "message": "Wskaż folder 09_Teksty_Z_Gry."}
+            return {"ok": False, "origTextsDir": "", "readyTextsDir": "", "files": [], "message": self._tr('Wskaż folder 09_Teksty_Z_Gry.', 'Select folder 09_Teksty_Z_Gry.')}
 
         orig_dir = Path(orig_clean)
         ready_dir = Path(ready_clean)
@@ -4976,7 +5122,8 @@ class DesktopApi:
                 "origTextsDir": str(orig_dir),
                 "readyTextsDir": str(ready_dir),
                 "files": [],
-                "message": "Folder 09_Teksty_Z_Gry jest pusty — użyj Ekstraktora, aby wyciągnąć teksty z gry.",
+                "message": self._tr('Folder 09_Teksty_Z_Gry jest pusty — użyj Ekstraktora, aby wyciągnąć teksty z gry.',
+                    '09_Teksty_Z_Gry is empty. Use the extractor to get text from the game.'),
             }
 
         files: list[dict] = []
@@ -5054,7 +5201,7 @@ class DesktopApi:
         ready_clean = _clean_pasted_path(payload.get("readyTextsDir") or "")
         rel = str(payload.get("relPath") or "").replace("\\", "/").lstrip("/")
         if not orig_clean or not rel or ".." in rel.split("/"):
-            return {"ok": False, "message": "Nieprawidłowa ścieżka pliku tekstowego."}
+            return {"ok": False, "message": self._tr('Nieprawidłowa ścieżka pliku tekstowego.', 'Invalid text file path.')}
 
         orig_dir = Path(orig_clean).resolve()
         ready_dir = Path(ready_clean).resolve() if ready_clean else (orig_dir.parent / "10_Gotowe_Teksty").resolve()
@@ -5062,14 +5209,14 @@ class DesktopApi:
         try:
             orig_file.relative_to(orig_dir)
         except ValueError:
-            return {"ok": False, "message": "Ścieżka poza folderem 09_Teksty_Z_Gry."}
+            return {"ok": False, "message": self._tr('Ścieżka poza folderem 09_Teksty_Z_Gry.', 'Path outside 09_Teksty_Z_Gry.')}
         if not orig_file.is_file():
-            return {"ok": False, "message": f"Nie znaleziono pliku: {rel}"}
+            return {"ok": False, "message": self._tr('Nie znaleziono pliku: {}', 'File not found: {}').format(rel)}
 
         try:
             doc = json.loads(orig_file.read_text(encoding="utf-8"))
         except Exception as exc:
-            return {"ok": False, "message": f"Błąd odczytu JSON: {exc}"}
+            return {"ok": False, "message": self._tr('Błąd odczytu JSON: {}', 'Could not read JSON: {}').format(exc)}
 
         ov_map: dict[tuple[str, str], str] = {}
         ov_file = (ready_dir / rel).resolve()
@@ -5121,7 +5268,7 @@ class DesktopApi:
         ready_clean = _clean_pasted_path(payload.get("readyTextsDir") or "")
         rel = str(payload.get("relPath") or "").replace("\\", "/").lstrip("/")
         if not orig_clean or not rel or ".." in rel.split("/"):
-            return {"ok": False, "message": "Nieprawidłowa ścieżka pliku tekstowego."}
+            return {"ok": False, "message": self._tr('Nieprawidłowa ścieżka pliku tekstowego.', 'Invalid text file path.')}
 
         orig_dir = Path(orig_clean).resolve()
         ready_dir = Path(ready_clean).resolve() if ready_clean else (orig_dir.parent / "10_Gotowe_Teksty").resolve()
@@ -5131,14 +5278,14 @@ class DesktopApi:
             orig_file.relative_to(orig_dir)
             ov_file.relative_to(ready_dir)
         except ValueError:
-            return {"ok": False, "message": "Ścieżka poza folderem projektu."}
+            return {"ok": False, "message": self._tr('Ścieżka poza folderem projektu.', 'Path outside the project folder.')}
         if not orig_file.is_file():
-            return {"ok": False, "message": f"Nie znaleziono oryginału w 09_: {rel}"}
+            return {"ok": False, "message": self._tr('Nie znaleziono oryginału w 09_: {}', 'Original not found in 09_: {}').format(rel)}
 
         try:
             orig_doc = json.loads(orig_file.read_text(encoding="utf-8"))
         except Exception as exc:
-            return {"ok": False, "message": f"Błąd odczytu oryginału: {exc}"}
+            return {"ok": False, "message": self._tr('Błąd odczytu oryginału: {}', 'Could not read the original: {}').format(exc)}
 
         orig_lookup: dict[tuple[str, str], str] = {}
         for e in orig_doc.get("entries") or []:
@@ -5175,7 +5322,8 @@ class DesktopApi:
                     "savedCount": 0,
                     "removedDelta": True,
                     "overridePath": None,
-                    "message": "Brak zmian w tym pliku — usunięto pusty plik nadpisań (gra użyje 100% oryginału Vanilla).",
+                    "message": self._tr('Brak zmian w tym pliku — usunięto pusty plik nadpisań (gra użyje 100% oryginału Vanilla).',
+                        'No changes in this file. Removed the empty override so the game will use the original text.'),
                 }
 
             ov_file.parent.mkdir(parents=True, exist_ok=True)
@@ -5195,10 +5343,11 @@ class DesktopApi:
                 "savedCount": len(clean_overrides),
                 "removedDelta": False,
                 "overridePath": str(ov_file),
-                "message": f"Zapisano {len(clean_overrides)} zmienionych wpisów w 10_Gotowe_Teksty/{rel} (reszta pozostaje oryginalna Vanilla).",
+                "message": self._tr('Zapisano {} zmienionych wpisów w 10_Gotowe_Teksty/{} (reszta pozostaje oryginalna Vanilla).',
+                    'Saved {} edited entries in 10_Gotowe_Teksty/{}. Other entries remain unchanged.').format(len(clean_overrides), rel),
             }
         except Exception as exc:
-            return {"ok": False, "message": f"Błąd zapisu zmian tekstu: {exc}"}
+            return {"ok": False, "message": self._tr('Błąd zapisu zmian tekstu: {}', 'Could not save text changes: {}').format(exc)}
 
     def _load_orig_text_doc_cached(self, orig_file: Path, rel: str) -> dict | None:
         try:
@@ -5303,7 +5452,7 @@ class DesktopApi:
         if not ready_clean and orig_clean:
             ready_clean = str(Path(orig_clean).parent / "10_Gotowe_Teksty")
         if not orig_clean:
-            return {"ok": False, "results": [], "fileMatchCounts": {}, "message": "Wskaż folder 09_Teksty_Z_Gry."}
+            return {"ok": False, "results": [], "fileMatchCounts": {}, "message": self._tr('Wskaż folder 09_Teksty_Z_Gry.', 'Select folder 09_Teksty_Z_Gry.')}
 
         orig_dir = Path(orig_clean).resolve()
         ready_dir = Path(ready_clean).resolve() if ready_clean else (orig_dir.parent / "10_Gotowe_Teksty").resolve()
@@ -5331,7 +5480,7 @@ class DesktopApi:
         try:
             pattern = re.compile(pattern_str, flags)
         except re.error as exc:
-            return {"ok": False, "results": [], "fileMatchCounts": {}, "message": f"Nieprawidłowe zapytanie: {exc}"}
+            return {"ok": False, "results": [], "fileMatchCounts": {}, "message": self._tr('Nieprawidłowe zapytanie: {}', 'Invalid query: {}').format(exc)}
 
         candidates: list[tuple[int, str, Path]] = []
         for fp in sorted(orig_dir.rglob("*.json")):
@@ -5457,9 +5606,9 @@ class DesktopApi:
         ready_clean = _clean_pasted_path(payload.get("readyTextsDir") or "")
         changes = payload.get("changes") or []
         if not orig_clean:
-            return {"ok": False, "message": "Wskaż folder 09_Teksty_Z_Gry."}
+            return {"ok": False, "message": self._tr('Wskaż folder 09_Teksty_Z_Gry.', 'Select folder 09_Teksty_Z_Gry.')}
         if not isinstance(changes, list) or not changes:
-            return {"ok": True, "filesUpdated": 0, "entriesChanged": 0, "perFileCounts": {}, "message": "Brak zmian do zapisania."}
+            return {"ok": True, "filesUpdated": 0, "entriesChanged": 0, "perFileCounts": {}, "message": self._tr('Brak zmian do zapisania.', 'No changes to save.')}
 
         orig_dir = Path(orig_clean).resolve()
         ready_dir = Path(ready_clean).resolve() if ready_clean else (orig_dir.parent / "10_Gotowe_Teksty").resolve()
@@ -5509,7 +5658,7 @@ class DesktopApi:
                 files_updated += 1
                 per_file_counts[rel] = int(res.get("savedCount") or 0)
             else:
-                errors.append(f"{rel}: {res.get('message', 'Błąd')}")
+                errors.append("{}: {}".format(rel, res.get("message", self._tr("Błąd", "Error"))))
 
         if errors:
             return {
@@ -5517,7 +5666,7 @@ class DesktopApi:
                 "filesUpdated": files_updated,
                 "entriesChanged": entries_changed,
                 "perFileCounts": per_file_counts,
-                "message": f"Zapisano {files_updated} plików, błędy: {'; '.join(errors[:3])}",
+                "message": self._tr('Zapisano {} plików, błędy: {}', 'Saved {} files. Errors: {}').format(files_updated, '; '.join(errors[:3])),
             }
 
         return {
@@ -5525,7 +5674,8 @@ class DesktopApi:
             "filesUpdated": files_updated,
             "entriesChanged": entries_changed,
             "perFileCounts": per_file_counts,
-            "message": f"Zapisano zmiany w {files_updated} plikach ({entries_changed} edytowanych wpisów) w 10_Gotowe_Teksty.",
+            "message": self._tr('Zapisano zmiany w {} plikach ({} edytowanych wpisów) w 10_Gotowe_Teksty.',
+                'Saved changes to {} files ({} edited entries) in 10_Gotowe_Teksty.').format(files_updated, entries_changed),
         }
 
     def scan_ready_texts_for_package(self, folder_path: str = ""):
@@ -5602,7 +5752,7 @@ class DesktopApi:
                     })
             return {"ok": True, "readyTextsDir": str(ready_dir), "rules": clean}
         except Exception as exc:
-            return {"ok": False, "readyTextsDir": str(ready_dir), "rules": [], "message": f"Błąd odczytu reguł tekstowych: {exc}"}
+            return {"ok": False, "readyTextsDir": str(ready_dir), "rules": [], "message": self._tr('Błąd odczytu reguł tekstowych: {}', 'Could not read text rules: {}').format(exc)}
 
     def save_runtime_text_rules(self, payload: dict):
         ready_clean = _clean_pasted_path(payload.get("readyTextsDir") or "")
@@ -5611,7 +5761,7 @@ class DesktopApi:
             if orig_clean:
                 ready_clean = str(Path(orig_clean).parent / "10_Gotowe_Teksty")
         if not ready_clean:
-            return {"ok": False, "message": "Wskaż najpierw folder 10_Gotowe_Teksty."}
+            return {"ok": False, "message": self._tr('Wskaż najpierw folder 10_Gotowe_Teksty.', 'Select 10_Gotowe_Teksty first.')}
         ready_dir = Path(ready_clean)
         rules_file = ready_dir / "_Runtime_Text_Rules.json"
         clean_rules: list[dict] = []
@@ -5642,7 +5792,8 @@ class DesktopApi:
                 return {
                     "ok": True,
                     "savedCount": 0,
-                    "message": "Usunięto puste reguły zamiany na żywo (gra użyje 100% oryginalnych tekstów).",
+                    "message": self._tr('Usunięto puste reguły zamiany na żywo (gra użyje 100% oryginalnych tekstów).',
+                        'Removed empty live replacement rules. The game will use the original text.'),
                 }
             ready_dir.mkdir(parents=True, exist_ok=True)
             out_doc = {
@@ -5660,10 +5811,11 @@ class DesktopApi:
             return {
                 "ok": True,
                 "savedCount": len(clean_rules),
-                "message": f"Zapisano {len(clean_rules)} reguł zamiany na żywo w 10_Gotowe_Teksty/_Runtime_Text_Rules.json (zostaną dołączone do .wolfmod i WolfRuntime UE4SS).",
+                "message": self._tr('Zapisano {} reguł zamiany na żywo w 10_Gotowe_Teksty/_Runtime_Text_Rules.json (zostaną dołączone do .wolfmod i WolfRuntime UE4SS).',
+                    'Saved {} live replacement rules in 10_Gotowe_Teksty/_Runtime_Text_Rules.json for inclusion in the package.').format(len(clean_rules)),
             }
         except Exception as exc:
-            return {"ok": False, "message": f"Błąd zapisu reguł na żywo: {exc}"}
+            return {"ok": False, "message": self._tr('Błąd zapisu reguł na żywo: {}', 'Could not save live rules: {}').format(exc)}
 
     def import_discovered_texts(self, payload: dict | None = None):
         """Wczytuje teksty przechwycone na żywo z gry przez WolfRuntime (discovered_texts.txt) do 09_Teksty_Z_Gry/_Przechwycone_Z_Gry.json."""
@@ -5675,9 +5827,11 @@ class DesktopApi:
             wp = prefs.get("workspacePaths") if isinstance(prefs.get("workspacePaths"), dict) else {}
             orig_clean = _clean_pasted_path(wp.get("textsDir") or "")
         if not orig_clean:
-            return {"ok": False, "message": "Wskaż folder 09_Teksty_Z_Gry przed importem przechwyconych tekstów."}
+            return {"ok": False, "message": self._tr('Wskaż folder 09_Teksty_Z_Gry przed importem przechwyconych tekstów.',
+                'Select 09_Teksty_Z_Gry before importing captured text.')}
         if not game_dir_clean:
-            return {"ok": False, "message": "Wskaż folder gry, aby odczytać ue4ss\\Mods\\WolfRuntime\\discovered_texts.txt."}
+            return {"ok": False, "message": self._tr('Wskaż folder gry, aby odczytać ue4ss\\Mods\\WolfRuntime\\discovered_texts.txt.',
+                'Select the game folder to read ue4ss\\Mods\\WolfRuntime\\discovered_texts.txt.')}
 
         groot = Path(game_dir_clean)
         candidates = [
@@ -5690,12 +5844,14 @@ class DesktopApi:
         if not found_log:
             return {
                 "ok": False,
-                "message": "Nie znaleziono jeszcze pliku discovered_texts.txt w ue4ss\\Mods\\WolfRuntime\\. Uruchom grę z włączonym Wolf Mod Loader i przejdź przez dialogi — WolfRuntime zapisze je automatycznie.",
+                "message": self._tr('Nie znaleziono jeszcze pliku discovered_texts.txt w ue4ss\\Mods\\WolfRuntime\\. Uruchom grę z włączonym Wolf Mod Loader i przejdź przez dialogi — WolfRuntime zapisze je automatycznie.',
+                    'No discovered_texts.txt in ue4ss\\Mods\\WolfRuntime yet. Launch the game with WolfRuntime enabled and press F11.'),
             }
 
         raw_lines = [ln.strip() for ln in found_log.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip()]
         if not raw_lines:
-            return {"ok": False, "message": "Plik discovered_texts.txt jest jeszcze pusty — porozmawiaj chwilę w grze, aby przechwycić dialogi."}
+            return {"ok": False, "message": self._tr('Plik discovered_texts.txt jest jeszcze pusty — porozmawiaj chwilę w grze, aby przechwycić dialogi.',
+                'discovered_texts.txt is still empty. Play through some dialogue to capture text.')}
 
         orig_dir = Path(orig_clean)
         orig_dir.mkdir(parents=True, exist_ok=True)
@@ -5745,7 +5901,8 @@ class DesktopApi:
             "importedCount": added,
             "totalCount": len(existing_entries),
             "relPath": "_Przechwycone_Z_Gry.json",
-            "message": f"Wczytano teksty z gry (UE4SS): +{added} nowych (łącznie {len(existing_entries)} w _Przechwycone_Z_Gry.json).",
+            "message": self._tr('Wczytano teksty z gry (UE4SS): +{} nowych (łącznie {} w _Przechwycone_Z_Gry.json).',
+                'Loaded captured game text (UE4SS): {} new entries ({} total in _Przechwycone_Z_Gry.json).').format(added, len(existing_entries)),
         }
 
 
@@ -5914,7 +6071,7 @@ def _analyze_audio_pair_coverage_from_pcm(
     env_b, vad_b = _rms_envelope(samples_b)
     n_max = max(len(env_a), len(env_b))
     if n_max == 0:
-        return {"ok": False, "message": "Puste pliki audio."}
+        return {"ok": False, "message": _tr('Puste pliki audio.', 'Empty audio files.')}
 
     # 1. Timing & speech activity overlap (padded to max duration so truncations/delays penalize cleanly)
     dot = 0.0
@@ -6012,7 +6169,8 @@ def _analyze_audio_pair_coverage(p_orig: Path, p_mod: Path, ff: str) -> dict:
     samples_a, dur_a = _decode_pcm_mono_8khz(p_orig, ff)
     samples_b, dur_b = _decode_pcm_mono_8khz(p_mod, ff)
     if samples_a is None or samples_b is None:
-        return {"ok": False, "message": "Nie udało się zdekodować jednego z plików audio do analizy."}
+        return {"ok": False, "message": _tr('Nie udało się zdekodować jednego z plików audio do analizy.',
+            'Could not decode one of the audio files for analysis.')}
     return _analyze_audio_pair_coverage_from_pcm(samples_a, dur_a, samples_b, dur_b, sr=8000)
 
 
@@ -6254,11 +6412,7 @@ def _find_oodle_dll(game_dir: str = "", custom_path: str = "") -> str | None:
         _save_shared_oodle_path(hit)
         return hit
     # 2. Fast shallow check across common Steam library folders (any installed UE/Oodle game)
-    for steam_common in (
-        Path(r"C:\Program Files (x86)\Steam\steamapps\common"),
-        Path(r"D:\SteamLibrary\steamapps\common"),
-        Path(r"E:\SteamLibrary\steamapps\common"),
-    ):
+    for steam_common in _steam_common_dirs():
         if not steam_common.is_dir():
             continue
         try:
@@ -6356,7 +6510,8 @@ class _OodleDecompressor:
 
     def decompress(self, data: bytes, raw_size: int) -> bytes:
         if not self._lib:
-            raise RuntimeError("Brak załadowanej biblioteki oo2core_9_win64.dll do dekompresji Oodle.")
+            raise RuntimeError(_tr('Brak załadowanej biblioteki oo2core_9_win64.dll do dekompresji Oodle.',
+                'The Oodle decompression library oo2core_9_win64.dll is not loaded.'))
         out = (ctypes.c_char * raw_size)()
         res = self._lib(
             data,
@@ -6375,7 +6530,7 @@ class _OodleDecompressor:
             3,  # threadPhase=Unthreaded
         )
         if res < 0:
-            raise RuntimeError(f"OodleLZ_Decompress zwrócił błąd ({res}).")
+            raise RuntimeError(_tr('OodleLZ_Decompress zwrócił błąd ({}).', 'OodleLZ_Decompress returned error {}.').format(res))
         return bytes(out[: raw_size if res == 0 else min(raw_size, int(res))])
 
 
@@ -6389,15 +6544,16 @@ def _decompress_ue_block(comp_bytes: bytes, uncomp_size: int, method_name: str, 
         return zlib.decompress(comp_bytes, 16 + zlib.MAX_WBITS)
     if m == "oodle":
         if not oodle:
-            raise RuntimeError("Wymagana biblioteka oo2core_9_win64.dll (kompresja Oodle).")
+            raise RuntimeError(_tr('Wymagana biblioteka oo2core_9_win64.dll (kompresja Oodle).',
+                'oo2core_9_win64.dll is required for Oodle compression.'))
         return oodle.decompress(comp_bytes, uncomp_size)
     if m == "zstd":
         try:
             import zstandard  # type: ignore
             return zstandard.ZstdDecompressor().decompress(comp_bytes, max_output_size=uncomp_size)
         except Exception as exc:
-            raise RuntimeError(f"Kompresja Zstd niedostępna: {exc}")
-    raise RuntimeError(f"Nieobsługiwana metoda kompresji UE: {method_name}")
+            raise RuntimeError(_tr('Kompresja Zstd niedostępna: {}', 'Zstd compression unavailable: {}').format(exc))
+    raise RuntimeError(_tr('Nieobsługiwana metoda kompresji UE: {}', 'Unsupported UE compression method: {}').format(method_name))
 
 
 def _read_fstring(buf: bytes, off: int) -> tuple[str, int]:
@@ -6414,6 +6570,16 @@ def _read_fstring(buf: bytes, off: int) -> tuple[str, int]:
         return s, off + byte_len
     s = buf[off : off + length].decode("utf-8", errors="ignore").rstrip("\x00")
     return s, off + length
+
+
+def _find_repak_exe():
+    app = get_app_dir()
+    for folder in (get_data_dir() / "tools", app, app.parent / "Loader/tools",
+                   app.parent / "Wolf Mod Loader/Data/tools"):
+        exe = folder / "repak.exe"
+        if exe.is_file():
+            return str(exe.resolve())
+    return shutil.which("repak.exe")
 
 
 class UEPakReader:
@@ -6439,7 +6605,7 @@ class UEPakReader:
             magic_bytes = struct.pack("<I", _UE_PAK_MAGIC)
             pos = tail.rfind(magic_bytes)
             if pos < 0:
-                raise RuntimeError("Nieprawidłowy plik .pak (brak sygnatury UE).")
+                raise RuntimeError(_tr('Nieprawidłowy plik .pak (brak sygnatury UE).', 'Invalid .pak file (missing UE signature).'))
             footer_abs = file_size - tail_len + pos
             # Check encrypted flag byte right before magic (v4+: 16-byte GUID + 1-byte encrypted before magic)
             if pos >= 1:
@@ -6654,9 +6820,9 @@ class UEPakReader:
     def read_entry_bytes(self, vpath: str, oodle: _OodleDecompressor | None = None) -> bytes:
         entry = self._entry_map.get(vpath)
         if not entry:
-            raise KeyError(f"Brak wpisu w .pak: {vpath}")
+            raise KeyError(_tr('Brak wpisu w .pak: {}', 'Missing .pak entry: {}').format(vpath))
         if entry["encrypted"]:
-            raise RuntimeError("Wpis w .pak jest zaszyfrowany AES.")
+            raise RuntimeError(_tr('Wpis w .pak jest zaszyfrowany AES.', 'The .pak entry is AES encrypted.'))
 
         with open(self.pak_path, "rb") as f:
             # Read inline FPakEntry header right at entry["offset"] to know exact data start
@@ -6687,7 +6853,26 @@ class UEPakReader:
                 f.seek(abs_start)
                 comp_data = f.read(max(0, abs_end - abs_start))
                 expected = min(blk_sz or remaining, remaining)
-                out.extend(_decompress_ue_block(comp_data, expected, method_name, oodle))
+                try:
+                    decoded = _decompress_ue_block(comp_data, expected, method_name, oodle)
+                    if len(decoded) != expected:
+                        raise ValueError(f"{method_name}: {len(decoded)} / {expected}")
+                    out.extend(decoded)
+                except (RuntimeError, OSError, ValueError) as exc:
+                    if method_name.lower() != "oodle":
+                        raise
+                    repak = _find_repak_exe()
+                    if not repak:
+                        raise
+                    result = subprocess.run(
+                        [repak, "get", str(self.pak_path.resolve()), vpath],
+                        cwd=Path(repak).parent, capture_output=True,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+                    if result.returncode or len(result.stdout) != entry["uncompressedSize"]:
+                        detail = result.stderr[-500:].decode("utf-8", errors="replace")
+                        raise RuntimeError(f"repak.exe ({vpath}): {detail or len(result.stdout)}") from exc
+                    return result.stdout
                 remaining -= expected
             return bytes(out[: entry["uncompressedSize"]])
 
@@ -6717,7 +6902,7 @@ class UEIoStoreReader:
     def parse(self):
         raw = self.utoc_path.read_bytes()
         if len(raw) < 144 or raw[:16] != _UE_UTOC_MAGIC:
-            raise RuntimeError("Nieprawidłowa sygnatura pliku .utoc.")
+            raise RuntimeError(_tr('Nieprawidłowa sygnatura pliku .utoc.', 'Invalid .utoc signature.'))
 
         # FIoStoreTocHeader (144 bytes)
         self.version = raw[16]
@@ -6848,7 +7033,7 @@ class UEIoStoreReader:
         dir_count = struct.unpack_from("<i", buf, off)[0]
         off += 4
         if dir_count < 0 or dir_count > 500000 or off + dir_count * 16 > len(buf):
-            raise ValueError("Nieprawidłowy dir_count w DirectoryIndex")
+            raise ValueError(_tr('Nieprawidłowy dir_count w DirectoryIndex', 'Invalid dir_count in DirectoryIndex'))
         dirs: list[tuple[int, int, int, int]] = []
         for _ in range(dir_count):
             dirs.append(struct.unpack_from("<IIII", buf, off))
@@ -6857,7 +7042,7 @@ class UEIoStoreReader:
         file_count = struct.unpack_from("<i", buf, off)[0]
         off += 4
         if file_count < 0 or file_count > 2000000 or off + file_count * 12 > len(buf):
-            raise ValueError("Nieprawidłowy file_count w DirectoryIndex")
+            raise ValueError(_tr('Nieprawidłowy file_count w DirectoryIndex', 'Invalid file_count in DirectoryIndex'))
         files: list[tuple[int, int, int]] = []
         for _ in range(file_count):
             files.append(struct.unpack_from("<III", buf, off))
@@ -6866,7 +7051,7 @@ class UEIoStoreReader:
         str_count = struct.unpack_from("<i", buf, off)[0]
         off += 4
         if str_count < 0 or str_count > 2000000:
-            raise ValueError("Nieprawidłowy str_count w DirectoryIndex")
+            raise ValueError(_tr('Nieprawidłowy str_count w DirectoryIndex', 'Invalid str_count in DirectoryIndex'))
         strings: list[str] = []
         for _ in range(str_count):
             s, off = _read_fstring(buf, off)
@@ -6928,7 +7113,7 @@ class UEIoStoreReader:
 
     def read_chunk_bytes(self, toc_index: int, oodle: _OodleDecompressor | None = None) -> bytes:
         if self.is_encrypted:
-            raise RuntimeError("Kontener .ucas jest zaszyfrowany AES.")
+            raise RuntimeError(_tr('Kontener .ucas jest zaszyfrowany AES.', 'The .ucas container is AES encrypted.'))
         c_off, c_len = self._chunk_off_lens[toc_index]
         if c_len == 0:
             return b""
@@ -7236,14 +7421,14 @@ _LOCRES_MAGIC = struct.pack("<4I", 0x7574140E, 0xFC034A67, 0x9D90154A, 0x1B7F37C
 
 def _locres_read_fstring(data: bytes, pos: int) -> tuple[str, int]:
     if pos + 4 > len(data):
-        raise ValueError("Unexpected EOF reading FString length")
+        raise ValueError(_tr('Nieoczekiwany koniec pliku podczas odczytu długości FString', 'Unexpected EOF reading FString length'))
     length = struct.unpack_from("<i", data, pos)[0]
     pos += 4
     if length == 0:
         return "", pos
     if length > 0:
         if pos + length > len(data):
-            raise ValueError("Unexpected EOF reading ANSI/UTF-8 FString")
+            raise ValueError(_tr('Nieoczekiwany koniec pliku podczas odczytu FString ANSI/UTF-8', 'Unexpected EOF reading ANSI/UTF-8 FString'))
         raw = data[pos : pos + length]
         pos += length
         if raw.endswith(b"\x00"):
@@ -7255,7 +7440,7 @@ def _locres_read_fstring(data: bytes, pos: int) -> tuple[str, int]:
     n_chars = -length
     byte_len = n_chars * 2
     if pos + byte_len > len(data):
-        raise ValueError("Unexpected EOF reading UTF-16LE FString")
+        raise ValueError(_tr('Nieoczekiwany koniec pliku podczas odczytu FString UTF-16LE', 'Unexpected EOF reading UTF-16LE FString'))
     raw = data[pos : pos + byte_len]
     pos += byte_len
     txt = raw.decode("utf-16-le", errors="replace")
@@ -7277,15 +7462,15 @@ def _locres_write_fstring(text: str) -> bytes:
 def _parse_locres_bytes(data: bytes) -> dict:
     """Pure-Python Unreal Engine 4/5 .locres parser (supports versions 0, 1, 2, 3)."""
     if len(data) < 4:
-        raise ValueError("Plik .locres jest pusty lub uszkodzony")
+        raise ValueError(_tr('Plik .locres jest pusty lub uszkodzony', 'The .locres file is empty or corrupt'))
 
     if len(data) >= 25 and data[:16] == _LOCRES_MAGIC:
         version = data[16]
         if version not in (1, 2, 3):
-            raise ValueError(f"Nieobsługiwana wersja .locres: {version}")
+            raise ValueError(_tr('Nieobsługiwana wersja .locres: {}', 'Unsupported .locres version: {}').format(version))
         str_array_offset = struct.unpack_from("<q", data, 17)[0]
         if str_array_offset < 25 or str_array_offset >= len(data):
-            raise ValueError("Nieprawidłowy offset tablicy napisów .locres")
+            raise ValueError(_tr('Nieprawidłowy offset tablicy napisów .locres', 'Invalid .locres string table offset'))
 
         # 1. Read LocalizedStringArray
         spos = str_array_offset
@@ -7448,7 +7633,8 @@ def _patch_locres_bytes(orig_bytes: bytes, overrides: dict[tuple[str, str], str]
     # Round-trip verification so we never emit a corrupt .locres
     verify = _parse_locres_bytes(patched_bytes)
     if len(verify["entries"]) != len(entries):
-        raise ValueError("Weryfikacja .locres nie powiodła się (niezgodna liczba wpisów)")
+        raise ValueError(_tr('Weryfikacja .locres nie powiodła się (niezgodna liczba wpisów)',
+            '.locres verification failed (entry count mismatch)'))
     return patched_bytes, applied
 
 
@@ -8011,7 +8197,7 @@ def _decode_ue_texture_to_png(
                 matched_fmt = m.group(1).decode("ascii")
                 pf_pos = m.start()
         if not matched_fmt:
-            return False, "Nie znaleziono nagłówka Texture2D (PF_*)"
+            return False, _tr('Nie znaleziono nagłówka Texture2D (PF_*)', 'Texture2D header (PF_*) not found')
         if ubulk:
             scan_start = max(0, pf_pos - 40)
             for off in range(pf_pos - 12, scan_start - 1, -1):
@@ -8025,7 +8211,8 @@ def _decode_ue_texture_to_png(
                         break
 
     if parsed is None:
-        return False, "Nie dopasowano struktury mipmap Texture2D (FTexturePlatformData)"
+        return False, _tr('Nie dopasowano struktury mipmap Texture2D (FTexturePlatformData)',
+            'Could not match the Texture2D mipmap layout (FTexturePlatformData)')
 
     fmt, w, h, mip_bytes = parsed
 
@@ -8034,7 +8221,7 @@ def _decode_ue_texture_to_png(
         return True, f"{w}x{h} PF_{fmt}"
 
     if not ff:
-        return False, "Brak FFmpeg do konwersji tekstury -> PNG"
+        return False, _tr('Brak FFmpeg do konwersji tekstury -> PNG', 'FFmpeg required for texture-to-PNG conversion')
 
     # 2. Raw uncompressed pixel formats -> feed FFmpeg rawvideo directly (zero DDS ambiguity)
     raw_pix_map = {"B8G8R8A8": "bgra", "R8G8B8A8": "rgba", "G8": "gray"}
@@ -8619,12 +8806,12 @@ def _demux_audio_from_mp4(
     )
     stderr_txt = probe.stderr or ""
     if "Audio:" not in stderr_txt:
-        return False, None, "brak ścieżki audio"
+        return False, None, _tr('brak ścieżki audio', 'no audio track')
     m_max = re.search(r"max_volume:\s*(-?\d+(?:\.\d+)?)\s*dB", stderr_txt)
     if skip_silent and m_max:
         max_db = float(m_max.group(1))
         if max_db <= -68.0:
-            return False, None, f"cisza ({max_db:.1f} dB)"
+            return False, None, _tr(f"cisza ({max_db:.1f} dB)", f"silence ({max_db:.1f} dB)")
 
     out_wav = out_dir / f"{mp4_path.stem}.wav"
     ok, msg = run_ffmpeg(
@@ -8786,6 +8973,8 @@ def _hook_winforms_dark_events(window):
 _ICON_SMALL = None
 _ICON_BIG = None
 _DARK_BRUSH = None
+_WINFORMS_STYLE_APPLIED = False
+_ICON_APPLIED_HWNDS: set[int] = set()
 
 
 def _find_icon_path() -> Path | None:
@@ -8803,6 +8992,8 @@ def _find_icon_path() -> Path | None:
 
 def _apply_windows_icon(hwnd: int):
     global _ICON_SMALL, _ICON_BIG
+    if not hwnd or hwnd in _ICON_APPLIED_HWNDS:
+        return
     icon_path = _find_icon_path()
     if not icon_path:
         return
@@ -8853,15 +9044,20 @@ def _apply_windows_icon(hwnd: int):
                 set_cls(hwnd, -14, _ICON_BIG)
             if _ICON_SMALL:
                 set_cls(hwnd, -34, _ICON_SMALL)
+        _ICON_APPLIED_HWNDS.add(hwnd)
     except Exception:
         pass
 
 
 def _sync_winforms_backcolor(window):
+    global _WINFORMS_STYLE_APPLIED
+    if _WINFORMS_STYLE_APPLIED:
+        return
     try:
         native = getattr(window, "native", None)
         if native is None:
             return
+        _WINFORMS_STYLE_APPLIED = True
         from System.Drawing import Color, Icon  # type: ignore
         dark_col = Color.FromArgb(18, 13, 10)
         icon_path = _find_icon_path()
@@ -8872,7 +9068,6 @@ def _sync_winforms_backcolor(window):
                 try:
                     native.Icon = Icon(str(icon_path))
                     native.ShowIcon = True
-                    native.ShowInTaskbar = True
                 except Exception:
                     pass
 
@@ -8966,21 +9161,14 @@ def _apply_dwm_on_hwnd(hwnd: int, pulse_frame: bool = True):
 
     _apply_windows_icon(hwnd)
 
-    # Force Windows 10/11 DWM to drop any cached light non-client frame while preserving active state
+    # Force Windows 10/11 DWM to drop any cached light non-client frame ONLY while foreground (never steal focus!)
     if pulse_frame and user32.IsWindowVisible(hwnd):
         is_fg = int(user32.GetForegroundWindow() or 0) == hwnd
         if is_fg:
             user32.SendMessageW(hwnd, 0x0086, 0, 0)  # WM_NCACTIVATE inactive
             user32.SendMessageW(hwnd, 0x0086, 1, 0)  # WM_NCACTIVATE active
-        else:
-            user32.SendMessageW(hwnd, 0x0086, 1, 0)
-            user32.SendMessageW(hwnd, 0x0086, 0, 0)
     user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x0027)  # SWP_FRAMECHANGED | NOMOVE | NOSIZE | NOZORDER | NOACTIVATE
-    user32.RedrawWindow(hwnd, None, None, 0x0581)  # RDW_INVALIDATE | UPDATENOW | FRAME | ALLCHILDREN
-    try:
-        dwmapi.DwmFlush()
-    except Exception:
-        pass
+    user32.RedrawWindow(hwnd, None, None, 0x0401)  # RDW_INVALIDATE | RDW_FRAME (non-blocking)
 
 
 def apply_windows_dwm_theme(window=None, pulse_frame: bool = True):
@@ -9038,9 +9226,9 @@ def _check_bc7_decoder() -> bool:
 
 
 _OFFICIAL_UI_INTEGRITY_HASHES = {
-    "ui_dist/index.html": "7bc3e05520dcba8b1ef43b033e280d6c4e340e7cee18b7336ab3fb5560ff896a",
-    "ui_dist/assets/index-BGh5pZPM.js": "352242a72c22ab7ea58235a9afff94a27e68dbd0ccccd0015207e6a03b4bde66",
-    "ui_dist/assets/index-zAgTD-yr.css": "89d37d5af5c2c9e51dc13cc1e6dc8008c6399352dc452253de0720169d287869",
+    "ui_dist/index.html": "4d023c7ae4c930fa5909e7f91caecbb2b44b7fa51b5ea2d2a584745bcbfe7b0f",
+    "ui_dist/assets/index-DgttNs1X.js": "a038c935cf33c8ae9771bf142f797747a1cd68acb9fea4f5c579d64195b51941",
+    "ui_dist/assets/index-yKhu_zo8.css": "de0491b6851f2e4394b1372180564fef93a7a116dfa3938b0b0b5066a39c6abf",
 }
 
 
@@ -9111,8 +9299,9 @@ def main():
     ui_index = next((p for p in ui_candidates if p.exists()), ui_candidates[0])
     if not ui_index.exists():
         _show_error_box(
-            "Brak folderu ui_dist",
-            f"Nie znaleziono interfejsu aplikacji pod ścieżką:\n{ui_index}\nUpewnij się, że folder Data\\ui_dist znajduje się obok WolfStudio.exe.",
+            _tr('Brak folderu ui_dist', 'Missing ui_dist folder'),
+            _tr('Nie znaleziono interfejsu aplikacji pod ścieżką:\n{}\nUpewnij się, że folder Data\\ui_dist znajduje się obok WolfStudio.exe.',
+                'Interface not found at:\n{}\nCheck that Data\\ui_dist is next to WolfStudio.exe.').format(ui_index),
         )
         sys.exit(1)
 
@@ -9150,16 +9339,9 @@ def main():
             window.maximize()
         except Exception:
             pass
-        if os.name == "nt":
-            try:
-                hwnd = _find_window_hwnd(window)
-                if hwnd:
-                    ctypes.windll.user32.ShowWindow(hwnd, 3)
-            except Exception:
-                pass
 
         def _post_show_sync():
-            for delay in (0.04, 0.22, 0.65, 1.45, 2.50):
+            for delay in (0.06, 0.35):
                 time.sleep(delay)
                 apply_windows_dwm_theme(window, pulse_frame=True)
 
@@ -9195,8 +9377,9 @@ def main():
             webview.start(on_started, http_server=True)
         except Exception as exc2:
             _show_error_box(
-                "Błąd uruchomienia WebView2",
-                f"Nie udało się otworzyć interfejsu Edge WebView2:\n{exc}\n{exc2}\n\nZainstaluj Microsoft Edge WebView2 Runtime i uruchom ponownie.",
+                _tr('Błąd uruchomienia WebView2', 'WebView2 startup error'),
+                _tr('Nie udało się otworzyć interfejsu Edge WebView2:\n{}\n{}\n\nZainstaluj Microsoft Edge WebView2 Runtime i uruchom ponownie.',
+                    'Could not open Edge WebView2:\n{}\n{}\n\nInstall the Microsoft Edge WebView2 Runtime and restart the app.').format(exc, exc2),
             )
             sys.exit(1)
 

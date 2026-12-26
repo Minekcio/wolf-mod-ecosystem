@@ -12,6 +12,11 @@ CID = bytes.fromhex("fd833cebf6053c60")
 U32 = struct.Struct("<I")
 _PROGRESS_LOCK = threading.Lock()
 tools = None
+_language = "en"
+
+
+def _tr(pl_text, en_text):
+    return pl_text if _language == "pl" else en_text
 
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -85,12 +90,14 @@ def _resolve_tool(tool: str) -> Path:
                             return hit
     if tool == "ffmpeg":
         raise FileNotFoundError(
+            _tr("Brak ffmpeg.exe. Umieść go w Data/tools/ lub zainstaluj poleceniem winget install Gyan.FFmpeg i uruchom ponownie WML.",
             "Missing required tool: ffmpeg.exe (needed for audio/voice conversion). "
             "Download ffmpeg-release-essentials.zip from https://www.gyan.dev/ffmpeg/builds/ "
-            "and place bin/ffmpeg.exe into Data/tools/ffmpeg.exe (or install via 'winget install Gyan.FFmpeg' on Windows 11), then restart WML."
+            "and place bin/ffmpeg.exe into Data/tools/ffmpeg.exe (or install via 'winget install Gyan.FFmpeg' on Windows 11), then restart WML.")
         )
     raise FileNotFoundError(
-        f"Missing required tool: {exe_name}. Place it inside Data/tools/{exe_name} (or add it to PATH)."
+        _tr(f"Brak narzędzia {exe_name}. Dodaj je do Data/tools/ lub PATH.",
+            f"Missing required tool: {exe_name}. Place it inside Data/tools/{exe_name} (or add it to PATH).")
     )
 
 def _ensure_oo2core(tools_dir: Path, utoc_path: str = ""):
@@ -140,7 +147,7 @@ def run(tool, *args):
     return result.stdout
 
 def make_header(base, ids):
-    check(base[:8]==b"nCoI\x05\0\0\0", "Nieznana wersja nagłówka IoStore")
+    check(base[:8]==b"nCoI\x05\0\0\0", _tr('Nieznana wersja nagłówka IoStore', 'Unknown IoStore header version'))
     n, = U32.unpack_from(base,16)
     packages = {base[i:i+8]: (i-20)*2 for i in range(20,20+n*8,8)}
     end=20+8*n
@@ -153,7 +160,7 @@ def make_header(base, ids):
             count,delta=struct.unpack_from("<II",records,pos)
             if count:
                 data=records[pos+delta:pos+delta+width*count]
-                check(len(data)==width*count, "Uszkodzona tabela zależności")
+                check(len(data)==width*count, _tr('Uszkodzona tabela zależności', 'Corrupt dependency table'))
                 field=row*16+offset
                 struct.pack_into("<II",table,field,count,len(table)-field)
                 table.extend(data)
@@ -167,17 +174,17 @@ def texture(data, path):
         if slen==len(m[0]) and depth==1 and 0<w<=16384 and 0<h<=16384:
             break
     else:
-        raise ValueError("Nieobsługiwany format tekstury "+path.name)
+        raise ValueError(_tr('Nieobsługiwany format tekstury ', 'Unsupported texture format: ')+path.name)
     fmt=m[1]
     skip,levels=struct.unpack_from("<II",data,m.end())
-    check(not skip and 0<levels<=16, "Nieznany układ mipmap")
+    check(not skip and 0<levels<=16, _tr('Nieznany układ mipmap', 'Unknown mipmap layout'))
     pos=m.end()+8
     with Image.open(path) as src:
         im=src.convert("RGBA")
     if im.size!=(w,h):
         im=im.resize((w,h),Image.Resampling.LANCZOS)
     for level in range(levels):
-        check(U32.unpack_from(data,pos)[0]==level, "Błędny indeks mipmapy")
+        check(U32.unpack_from(data,pos)[0]==level, _tr('Błędny indeks mipmapy', 'Invalid mipmap index'))
         pos+=4
         if fmt==b"B8G8R8A8":
             encoded=im.tobytes("raw","BGRA")
@@ -200,7 +207,7 @@ def texture(data, path):
             else:
                 encoded=_compress_bc1(padded.tobytes(),pw,ph)[:pw*ph//2]
         end=pos+len(encoded)
-        check(data[end:end+12]==struct.pack("<III",w,h,1),"Nieobsługiwana zewnętrzna mipmapa "+path.name)
+        check(data[end:end+12]==struct.pack("<III",w,h,1),_tr('Nieobsługiwana zewnętrzna mipmapa ', 'Unsupported external mipmap: ')+path.name)
         out[pos:end]=encoded
         pos=end+12
         if level+1<levels:
@@ -210,27 +217,27 @@ def texture(data, path):
 
 def sound(data,bulk,path):
     at=data.rfind(b"ABEU")
-    check(at>0 and data.count(b"ABEU")==1, "Nieznany format Bink Audio")
+    check(at>0 and data.count(b"ABEU")==1, _tr('Nieznany format Bink Audio', 'Unknown Bink Audio format'))
     channels=data[at+5]
     rate,samples=struct.unpack_from("<II",data,at+8)
-    check(channels in (1,2) and 8000<=rate<=96000 and 0<samples<=rate*600,"Nieprawidłowy nagłówek audio")
+    check(channels in (1,2) and 8000<=rate<=96000 and 0<samples<=rate*600,_tr('Nieprawidłowy nagłówek audio', 'Invalid audio header'))
     pcm=run("ffmpeg","-v","error","-nostdin","-protocol_whitelist","file,pipe","-i",path,
             "-map","0:a:0","-af",f"aresample={rate},apad,atrim=end_sample={samples}",
             "-ac",str(channels),"-ar",str(rate),"-f","s16le","pipe:1")
-    check(len(pcm)==channels*samples*2, "Zła długość PCM")
+    check(len(pcm)==channels*samples*2, _tr('Zła długość PCM', 'Invalid PCM length'))
     buf=ct.create_string_buffer(max(65536,len(pcm)+32768))
     used=ct.c_int()
     rc=encode(pcm,len(pcm),rate,channels,4,1,buf,len(buf),ct.byref(used))
-    check(not rc and 28<used.value<=len(buf),f"Bink Audio kod {rc}")
+    check(not rc and 28<used.value<=len(buf),_tr('Bink Audio kod {}', 'Bink Audio code {}').format(rc))
     snd=buf[:used.value]
-    check(snd[:4]==b"ABEU" and snd[5]==channels and snd[8:16]==data[at+8:at+16],"Błędny nagłówek Bink")
+    check(snd[:4]==b"ABEU" and snd[5]==channels and snd[8:16]==data[at+8:at+16],_tr('Błędny nagłówek Bink', 'Invalid Bink header'))
     count,stride=struct.unpack_from("<HH",snd,24)
-    check(count>0 and stride==1,"Nieobsługiwana tabela Bink")
+    check(count>0 and stride==1,_tr('Nieobsługiwana tabela Bink', 'Unsupported Bink table'))
     lengths=list(struct.unpack_from(f"<{count}H",snd,28))
     frames=snd[28+2*count:]
     if lengths[0]==0:
         lengths=lengths[1:]+[len(frames)-sum(lengths)]
-    check(sum(lengths)==len(frames) and min(lengths)>0,"Niepełne ramki Bink")
+    check(sum(lengths)==len(frames) and min(lengths)>0,_tr('Niepełne ramki Bink', 'Incomplete Bink frames'))
     out=bytearray(data)
     out[at:at+28]=snd[:24]+b"\0\0"+snd[26:28]
     stream=bytearray()
@@ -238,12 +245,12 @@ def sound(data,bulk,path):
     desc=at+36
     while old<len(bulk):
         flag,index,size,again,start=struct.unpack_from("<5I",data,desc)
-        check(flag==3 and size==again and size>15 and bulk[old:old+4]==b"SEEK","Nieznany układ SEEK")
+        check(flag==3 and size==again and size>15 and bulk[old:old+4]==b"SEEK",_tr('Nieznany układ SEEK', 'Unknown SEEK layout'))
         resource=data.find(struct.pack("<QQQI",old,0xffffffffffffffff,size,0x10501),0,at)
-        check(resource>0,"Brak opisu danych SoundWave")
+        check(resource>0,_tr('Brak opisu danych SoundWave', 'Missing SoundWave metadata'))
         num=U32.unpack_from(bulk,old+11)[0] if old+size<len(bulk) else len(lengths)
         part,lengths=lengths[:num],lengths[num:]
-        check(num>0 and len(part)==num,"Zła liczba ramek w bloku")
+        check(num>0 and len(part)==num,_tr('Zła liczba ramek w bloku', 'Invalid frame count in block'))
         limit=cursor+sum(part)
         block=bulk[old:old+11]+struct.pack(f"<IH{num-1}H",num,0,*part[:-1])+frames[cursor:limit]
         struct.pack_into("<Q",out,resource,len(stream))
@@ -253,7 +260,7 @@ def sound(data,bulk,path):
         cursor=limit
         old+=size
         desc+=20
-    check(old==len(bulk) and cursor==len(frames) and not lengths,"Niepełne dane audio")
+    check(old==len(bulk) and cursor==len(frames) and not lengths,_tr('Niepełne dane audio', 'Incomplete audio data'))
     return out,stream
 
 def expand_sprite(raw):
@@ -284,13 +291,13 @@ _LOCRES_MAGIC = struct.pack("<4I", 0x7574140E, 0xFC034A67, 0x9D90154A, 0x1B7F37C
 
 
 def _locres_read_fstring(data: bytes, pos: int):
-    check(pos + 4 <= len(data), "Uszkodzony FString w .locres (EOF)")
+    check(pos + 4 <= len(data), _tr('Uszkodzony FString w .locres (EOF)', 'Corrupt FString in .locres (unexpected end of file)'))
     length = struct.unpack_from("<i", data, pos)[0]
     pos += 4
     if length == 0:
         return "", pos
     if length > 0:
-        check(pos + length <= len(data), "Uszkodzony ANSI/UTF-8 FString w .locres")
+        check(pos + length <= len(data), _tr('Uszkodzony ANSI/UTF-8 FString w .locres', 'Corrupt ANSI/UTF-8 FString in .locres'))
         raw = data[pos : pos + length]
         pos += length
         if raw.endswith(b"\x00"):
@@ -300,7 +307,7 @@ def _locres_read_fstring(data: bytes, pos: int):
         except UnicodeDecodeError:
             return raw.decode("latin-1", errors="replace"), pos
     byte_len = (-length) * 2
-    check(pos + byte_len <= len(data), "Uszkodzony UTF-16LE FString w .locres")
+    check(pos + byte_len <= len(data), _tr('Uszkodzony UTF-16LE FString w .locres', 'Corrupt UTF-16LE FString in .locres'))
     raw = data[pos : pos + byte_len]
     pos += byte_len
     txt = raw.decode("utf-16-le", errors="replace")
@@ -320,12 +327,12 @@ def _locres_write_fstring(text: str) -> bytes:
 
 
 def _parse_locres_bytes(data: bytes) -> dict:
-    check(len(data) >= 4, "Pusty plik .locres")
+    check(len(data) >= 4, _tr('Pusty plik .locres', 'Empty .locres file'))
     if len(data) >= 25 and data[:16] == _LOCRES_MAGIC:
         version = data[16]
-        check(version in (1, 2, 3), f"Nieobsługiwana wersja .locres: {version}")
+        check(version in (1, 2, 3), _tr('Nieobsługiwana wersja .locres: {}', 'Unsupported .locres version: {}').format(version))
         str_offset = struct.unpack_from("<q", data, 17)[0]
-        check(25 <= str_offset < len(data), "Nieprawidłowy offset tablicy napisów .locres")
+        check(25 <= str_offset < len(data), _tr('Nieprawidłowy offset tablicy napisów .locres', 'Invalid .locres string table offset'))
         spos = str_offset
         str_count = struct.unpack_from("<I", data, spos)[0]
         spos += 4
@@ -478,7 +485,7 @@ def _patch_locres_bytes(orig_bytes: bytes, overrides: dict) -> tuple[bytes, int]
 
     patched = bytes(out)
     verify = _parse_locres_bytes(patched)
-    check(len(verify["entries"]) == len(entries), "Weryfikacja spójności .locres nie powiodła się")
+    check(len(verify["entries"]) == len(entries), _tr('Weryfikacja spójności .locres nie powiodła się', '.locres consistency check failed'))
     return patched, applied
 
 
@@ -562,13 +569,13 @@ def _zen_export(data):
     check(h[0]==0 and 40<=entry and entry+72==h[9]<=start and
           data[-4:]==bytes.fromhex("c1832a9e") and
           struct.unpack_from("<QQ",data,entry)==(0,len(data)-start-4),
-          "Unsupported Zen export layout")
+          _tr('Nieobsługiwany układ eksportu Zen', 'Unsupported Zen export layout'))
     return start,entry+8
 
 def _zen_string(value,wide=False):
     if not value:
         return bytes(4)
-    check("\0" not in value,"Embedded NUL in translation")
+    check("\0" not in value,_tr('Znak NUL w tłumaczeniu', 'Embedded NUL in translation'))
     wide=wide or not value.isascii()
     payload=(value+"\0").encode("utf-16le" if wide else "ascii")
     return struct.pack("<i",-len(payload)//2 if wide else len(payload))+payload
@@ -577,7 +584,7 @@ def _locale_fields(data):
     pos,_=_zen_export(data)
     def take(n):
         nonlocal pos
-        check(0<=n<=len(data)-4-pos,"Invalid localization field")
+        check(0<=n<=len(data)-4-pos,_tr('Nieprawidłowe pole lokalizacji', 'Invalid localization field'))
         pos+=n
         return data[pos-n:pos]
     def number():
@@ -587,22 +594,22 @@ def _locale_fields(data):
         if not n:
             return ""
         s=take(max(n,-2*n)).decode("utf-16le" if n<0 else "ascii")
-        check(s.endswith("\0") and "\0" not in s[:-1],"Invalid FString")
+        check(s.endswith("\0") and "\0" not in s[:-1],_tr('Nieprawidłowy FString', 'Invalid FString'))
         return s[:-1]
-    check(take(2)==b"\x01\x05" and number()==15,"Unknown language table")
+    check(take(2)==b"\x01\x05" and number()==15,_tr('Nieznana tabela języków', 'Unknown language table'))
     langs=[string() for _ in range(15)]
-    check(len(set(langs))==15 and "pl" in langs,"Invalid languages")
+    check(len(set(langs))==15 and "pl" in langs,_tr('Nieprawidłowe języki', 'Invalid languages'))
     count=number()
-    check(0<=count<=100000,"Invalid row count")
+    check(0<=count<=100000,_tr('Nieprawidłowa liczba wierszy', 'Invalid row count'))
     for _ in range(count):
-        check(take(2)==b"\0\x05","Unknown localization row")
+        check(take(2)==b"\0\x05",_tr('Nieznany wiersz lokalizacji', 'Unknown localization row'))
         key=string()
-        check(number()==len(langs),"Incorrect translation count")
+        check(number()==len(langs),_tr('Nieprawidłowa liczba tłumaczeń', 'Incorrect translation count'))
         for lang in langs:
             begin=pos
             value=string()
             yield begin,pos,key,lang,value
-    check(take(4)==bytes(4) and pos==len(data)-4,"Unexpected localization tail")
+    check(take(4)==bytes(4) and pos==len(data)-4,_tr('Nieoczekiwane dane na końcu lokalizacji', 'Unexpected localization tail'))
 
 def _native_texts(docs,paths,source,chunks,output,matched=None):
     exact=defaultdict(dict)
@@ -656,7 +663,7 @@ def _native_texts(docs,paths,source,chunks,output,matched=None):
         out=bytearray()
         prev=0
         for a,b,raw in sorted(edits):
-            check(prev<=a and start<=a<b<=len(data)-4,"Overlapping translation fields")
+            check(prev<=a and start<=a<b<=len(data)-4,_tr('Nakładające się pola tłumaczeń', 'Overlapping translation fields'))
             out.extend(data[prev:a])
             out.extend(raw)
             prev=b
@@ -706,8 +713,9 @@ def _compress_bc1(rgba: bytes, pw: int, ph: int) -> bytes:
 
 
 def main(job):
-    global tools,bc,_ep,encode
+    global tools,bc,_ep,encode,_language
     cfg=json.loads(job.read_text("utf-8"))
+    _language = cfg.get("lang", "en")
     script_dir=Path(__file__).resolve().parent
     local_tools=script_dir/"tools"
     cfg_tools=Path(cfg["tools"]) if cfg.get("tools") else None
@@ -726,10 +734,12 @@ def main(job):
             _ep = _ep_mod
         except Exception as exc:
             raise RuntimeError(
-                f"Missing BC7/DXT texture compressor in Data/tools/ (ispc_texcomp or _etcpak_none.pyd): {exc}"
+                _tr(f"Brak kompresora BC7/DXT w Data/tools/ (ispc_texcomp lub _etcpak_none.pyd): {exc}",
+                    _tr(f"Brak kompresora BC7/DXT w Data/tools/ (ispc_texcomp lub _etcpak_none.pyd): {exc}",
+                    f"Missing BC7/DXT texture compressor in Data/tools/ (ispc_texcomp or _etcpak_none.pyd): {exc}"))
             ) from exc
     binka_path=next((p for p in (local_tools/"binka.dll", script_dir/"binka.dll", (cfg_tools/"binka.dll") if cfg_tools else None) if p and p.is_file()), None)
-    check(binka_path is not None, "Brak biblioteki binka.dll w Data/tools/")
+    check(binka_path is not None, _tr('Brak biblioteki binka.dll w Data/tools/', 'Missing binka.dll in Data/tools/'))
     encode=ct.CDLL(str(binka_path)).prism_encode_binka
     encode.argtypes=[ct.c_void_p]+[ct.c_int]*5+[ct.c_void_p,ct.c_int,ct.POINTER(ct.c_int)]
     root=job.parent
@@ -737,11 +747,11 @@ def main(job):
     patch=root/"patch"
     chunks=patch/"chunks"
     chunks.mkdir(parents=True)
-    emit_progress(4, "unpack_utoc", "Unpacking base game container (retoc)...", Path(cfg["utoc"]).name)
+    emit_progress(4, "unpack_utoc", _tr('Rozpakowywanie kontenera gry (retoc)...', 'Unpacking base game container (retoc)...'), Path(cfg["utoc"]).name)
     _ensure_oo2core(tools, cfg.get("utoc", ""))
     run("retoc","unpack-raw",cfg["utoc"],original)
     manifest=json.loads((original/"manifest.json").read_text("utf-8"))
-    check(manifest["version"]=="ReplaceIoChunkHashWithIoHash","Nieznana wersja UTOC")
+    check(manifest["version"]=="ReplaceIoChunkHashWithIoHash",_tr('Nieznana wersja UTOC', 'Unknown UTOC version'))
     paths=manifest["chunk_paths"]
     source=original/"chunks"
     targets=defaultdict(list)
@@ -749,7 +759,8 @@ def main(job):
         if v.endswith(".uasset") and "/Content/" in v and "/Movie/" not in v:
             targets[Path(v).stem.casefold()].append(key)
     # FileMediaSource and .locres can be opened early at boot before Lua hooks run.
-    emit_progress(14, "index_movies", "Indeksowanie filmów i plików tekstowych z archiwum gry (repak)...")
+    emit_progress(14, "index_movies", _tr('Indeksowanie filmów i plików tekstowych z archiwum gry (repak)...',
+        'Indexing movies and text files in the game archive (repak)...'))
     pak_tree=root/"pak_overlay"
     pak_tree.mkdir()
     base_pak=Path(cfg["utoc"]).with_suffix(".pak")
@@ -778,21 +789,29 @@ def main(job):
     skipped=[]
     duplicates=0
     total_mods=len(cfg["mods"])
-    emit_progress(18, "extract_mods", "Odczyt i rozpakowywanie zasobów z paczek .wolfmod...", "", 0, total_mods)
+    emit_progress(18, "extract_mods", _tr('Odczyt i rozpakowywanie zasobów z paczek .wolfmod...',
+        'Reading and extracting .wolfmod assets...'), "", 0, total_mods)
     for mod_idx, package in enumerate(cfg["mods"], 1):
-        emit_progress(18 + int((mod_idx - 1) * 4 / max(1, total_mods)), "extract_mods", f"Rozpakowywanie paczki {mod_idx} / {total_mods}...", Path(package).name, mod_idx, total_mods)
+        emit_progress(18 + int((mod_idx - 1) * 4 / max(1, total_mods)), "extract_mods", _tr('Rozpakowywanie paczki {} / {}...', 'Extracting package {} / {}...').format(mod_idx, total_mods), Path(package).name, mod_idx, total_mods)
         with zipfile.ZipFile(package) as z:
-            man=json.loads(z.read("wolfmod.json"))
+            man=json.loads(z.read("wolfmod.json").decode("utf-8-sig"))
             refs=defaultdict(deque)
-            for item in (man.get("textures") or [])+(man.get("audio") or []):
-                refs[item["file"].casefold()].append(item)
+            for kind in ("textures", "audio"):
+                items = man.get(kind)
+                if not isinstance(items, list):
+                    continue
+                for item in items:
+                    if isinstance(item, dict):
+                        name = item.get("file") or item.get("filename")
+                        if isinstance(name, str):
+                            refs[name.casefold()].append(item)
             for entry in z.infolist():
                 folder,_,name=entry.filename.replace("\\","/").partition("/")
                 if folder=="movies" and name.lower().endswith(".mp4"):
                     options=by_name[Path(name).name.casefold()]
                     if len(options)==1:
                         dst=(pak_tree/options[0]).resolve()
-                        check(dst.is_relative_to(pak_tree),"Zła ścieżka wideo")
+                        check(dst.is_relative_to(pak_tree),_tr('Zła ścieżka wideo', 'Invalid video path'))
                         dst.parent.mkdir(parents=True,exist_ok=True)
                         dst.write_bytes(z.read(entry))
                         movies.add(options[0])
@@ -822,7 +841,7 @@ def main(job):
                         matched_vp=_resolve_pak_text_vpath("", name, pak_by_lower, text_by_tail, text_by_pair)
                         if matched_vp:
                             dst=(pak_tree/matched_vp).resolve()
-                            check(dst.is_relative_to(pak_tree),"Zła ścieżka .locres")
+                            check(dst.is_relative_to(pak_tree),_tr('Zła ścieżka .locres', 'Invalid .locres path'))
                             dst.parent.mkdir(parents=True,exist_ok=True)
                             dst.write_bytes(z.read(entry))
                             raw_patched_texts.add(matched_vp)
@@ -859,7 +878,8 @@ def main(job):
     last_emit=0.0
     counter_lock=threading.Lock()
     if total_selected:
-        emit_progress(22, "convert", f"Konwersja tekstur i audio Bink (0 / {total_selected})...", "", 0, total_selected)
+        emit_progress(22, "convert", _tr('Konwersja tekstur i audio Bink (0 / {})...',
+            'Converting textures and Bink audio (0 / {})...').format(total_selected), "", 0, total_selected)
     def convert(key):
         nonlocal done_count, last_emit
         audio,local=selected[key]
@@ -867,7 +887,7 @@ def main(job):
             data=(source/key).read_bytes()
             if audio:
                 bulkkey=key[:-2]+"02"
-                check(bulkkey in paths and paths[bulkkey][:-6]==paths[key][:-7],"Brak zgodnego ubulk")
+                check(bulkkey in paths and paths[bulkkey][:-6]==paths[key][:-7],_tr('Brak zgodnego ubulk', 'No matching ubulk file'))
                 data,bulk=sound(data,(source/bulkkey).read_bytes(),local)
                 (chunks/bulkkey).write_bytes(bulk)
                 output[bulkkey]=paths[bulkkey]
@@ -886,12 +906,12 @@ def main(job):
             if should_emit:
                 pct=22+int((cur/max(1,total_selected))*56)
                 asset_name=Path(paths[key]).stem
-                emit_progress(pct, "convert", f"Konwersja zasobów ({cur} / {total_selected})...", asset_name, cur, total_selected)
+                emit_progress(pct, "convert", _tr('Konwersja zasobów ({} / {})...', 'Converting assets ({} / {})...').format(cur, total_selected), asset_name, cur, total_selected)
         except Exception as e:
             raise RuntimeError(paths[key]+": "+str(e)) from e
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(convert,selected))
-    emit_progress(79, "sprites", "Dopasowywanie geometrii sprite'ów Paper2D...")
+    emit_progress(79, "sprites", _tr("Dopasowywanie geometrii sprite'ów Paper2D...", 'Adjusting Paper2D sprite geometry...'))
     sprite_count=0
     for key,(is_sound,_) in selected.items():
         if is_sound: continue
@@ -910,7 +930,7 @@ def main(job):
         for td_idx, (target_vp, ov_map) in enumerate(text_deltas.items(), 1):
             if not ov_map:
                 continue
-            emit_progress(79 + int((td_idx - 1) * 3 / max(1, total_td)), "patch_texts", f"Łatanie tekstów / .locres ({td_idx} / {total_td})...", Path(target_vp).name, td_idx, total_td)
+            emit_progress(79 + int((td_idx - 1) * 3 / max(1, total_td)), "patch_texts", _tr('Łatanie tekstów / .locres ({} / {})...', 'Patching text and .locres ({} / {})...').format(td_idx, total_td), Path(target_vp).name, td_idx, total_td)
             orig_bytes=run("repak","get",base_pak,target_vp)
             low_vp=target_vp.lower()
             if low_vp.endswith(".locres"):
@@ -921,7 +941,7 @@ def main(job):
                 patched_bytes, applied=_patch_pak_lines_bytes(orig_bytes, ov_map)
             if applied>0:
                 dst=(pak_tree/target_vp).resolve()
-                check(dst.is_relative_to(pak_tree),"Zła ścieżka pliku tekstowego")
+                check(dst.is_relative_to(pak_tree),_tr('Zła ścieżka pliku tekstowego', 'Invalid text file path'))
                 dst.parent.mkdir(parents=True,exist_ok=True)
                 dst.write_bytes(patched_bytes)
                 patched_texts.add(target_vp)
@@ -930,21 +950,24 @@ def main(job):
     pak_entries=movies | patched_texts
     native=build_native_texts(native_docs,paths,source,chunks,output)
     if output or pak_entries:
-        emit_progress(83, "pack_iostore", "Pakowanie kontenera IoStore (WolfMedia_9_P.utoc / .ucas)...")
+        emit_progress(83, "pack_iostore", _tr('Pakowanie kontenera IoStore (WolfMedia_9_P.utoc / .ucas)...',
+            'Packing IoStore container (WolfMedia_9_P.utoc / .ucas)...'))
         base=next(source.glob("????????????????00000006")).read_bytes()
         (chunks/(CID.hex()+"00000006")).write_bytes(make_header(base,{bytes.fromhex(k[:16]) for k in output if k.endswith("01")}))
         manifest["chunk_paths"]=output
         (patch/"manifest.json").write_text(json.dumps(manifest),encoding="utf-8")
         toc=root/(NAME+".utoc")
         run("retoc","pack-raw",patch,toc)
-        check(toc.read_bytes()[56:64]==CID,"Nieprawidłowy identyfikator IoStore")
-        emit_progress(90, "verify_iostore", "Weryfikacja integralności IoStore (retoc verify)...")
+        check(toc.read_bytes()[56:64]==CID,_tr('Nieprawidłowy identyfikator IoStore', 'Invalid IoStore identifier'))
+        emit_progress(90, "verify_iostore", _tr('Weryfikacja integralności IoStore (retoc verify)...',
+            'Verifying IoStore integrity (retoc verify)...'))
         run("retoc","verify",toc)
-        emit_progress(94, "pack_movies", f"Pakowanie WolfMedia_9_P.pak (filmy: {len(movies)}, teksty: {len(patched_texts)})...")
+        emit_progress(94, "pack_movies", _tr('Pakowanie WolfMedia_9_P.pak (filmy: {}, teksty: {})...',
+            'Packing WolfMedia_9_P.pak (movies: {}, text files: {})...').format(len(movies), len(patched_texts)))
         pak=root/(NAME+".pak")
         run("repak","pack",pak_tree,pak,"--version","V11")
-        check(set(run("repak","list",pak).decode("utf-8").splitlines())==pak_entries,"Niezgodny indeks pak (filmy/teksty)")
-    emit_progress(100, "done", "Zakończono budowanie nakładki WolfMedia.")
+        check(set(run("repak","list",pak).decode("utf-8").splitlines())==pak_entries,_tr('Niezgodny indeks pak (filmy/teksty)', 'PAK index mismatch for movies or text files'))
+    emit_progress(100, "done", _tr('Zakończono budowanie nakładki WolfMedia.', 'WolfMedia overlay built.'))
     voices=sum(v[0] for v in selected.values())
     result=dict(movies=len(movies),texts=len(patched_texts),textOverrides=total_text_overrides,sprites=sprite_count,audio=voices,textures=len(selected)-voices,skipped=skipped,duplicates=duplicates)
     result.update(native)

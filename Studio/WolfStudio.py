@@ -32,6 +32,11 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 import webview
 
 try:
+    import winreg  # noqa: F401
+except Exception:
+    winreg = None
+
+try:
     from PIL import Image, PngImagePlugin  # noqa: F401
 except Exception:
     Image = None
@@ -55,6 +60,7 @@ _RUNTIME_REFS = (
     threading,
     time,
     unicodedata,
+    winreg,
     zipfile,
     zlib,
     BaseHTTPRequestHandler,
@@ -119,10 +125,10 @@ def _show_fatal_error(title: str, text: str) -> None:
 
 
 _OFFICIAL_INTEGRITY_HASHES = {
-    "wolf_studio_core.py": "d7b20794fb94993213b0cdbfe4e131fc5285494664bd60964331988203758df7",
-    "ui_dist/index.html": "7bc3e05520dcba8b1ef43b033e280d6c4e340e7cee18b7336ab3fb5560ff896a",
-    "ui_dist/assets/index-BGh5pZPM.js": "352242a72c22ab7ea58235a9afff94a27e68dbd0ccccd0015207e6a03b4bde66",
-    "ui_dist/assets/index-zAgTD-yr.css": "89d37d5af5c2c9e51dc13cc1e6dc8008c6399352dc452253de0720169d287869",
+    "wolf_studio_core.py": "a5796c007c37e98735c037236b72aa1869be9cd7d771d0855c8ddd28f68aa471",
+    "ui_dist/index.html": "4d023c7ae4c930fa5909e7f91caecbb2b44b7fa51b5ea2d2a584745bcbfe7b0f",
+    "ui_dist/assets/index-DgttNs1X.js": "a038c935cf33c8ae9771bf142f797747a1cd68acb9fea4f5c579d64195b51941",
+    "ui_dist/assets/index-yKhu_zo8.css": "de0491b6851f2e4394b1372180564fef93a7a116dfa3938b0b0b5066a39c6abf",
 }
 
 

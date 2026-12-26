@@ -71,6 +71,18 @@ If you prefer to inspect the code and compile the executables yourself:
 
 ---
 
+Build from a Git checkout or extract the complete GitHub source ZIP before running the batch file. Outputs go to `Wolf Mod Studio` and `Wolf Mod Loader`. The build keeps the source tree and Git metadata. Close any running copy in the target folder before rebuilding.
+
+### Importing mods
+
+In the desktop Loader, choose **Import** or drag in a `.wolfmod` or `.zip`. WML supports:
+- Native `.wolfmod` packages (or `.zip` archives containing a root `wolfmod.json`, a package inside a wrapper directory, or 1–100 bundled `.wolfmod` files).
+- **Third-party mod `.zip` archives** (for example NexusMods downloads containing `.pak`/`.utoc`/`.ucas` files in `~mods`, loose `.mp4` clips, 2D `.png` textures, `.wav`/`.ogg`/`.mp3` audio, or `.locres` files) — WML automatically generates a `wolfmod.json` manifest, converts them into portable `.wolfmod` packages inside your library, tracks them in profiles/conflicts, and removes them cleanly on 1-click **Restore Vanilla**.
+
+Import replaces packages with matching filenames only after full validation (including zip-slip and reserved-archive checks). The archive limits are 50,000 files, 8 GiB uncompressed per archive and 8 MiB per manifest.
+
+The Loader stages completed overlays in a temporary folder inside `Content/Paks/~mods`. When the game and Loader use different drives, allow space on both drives. Studio checks Steam's `libraryfolders.vdf` and can use `Data/tools/repak.exe` for Oodle-compressed PAK entries when native decompression fails. The tool still needs access to a compatible Oodle runtime.
+
 ## External Requirements
 
 - **Windows 10 / 11 (64-bit)** with Microsoft Edge WebView2 Runtime (pre-installed on Windows 10/11).
