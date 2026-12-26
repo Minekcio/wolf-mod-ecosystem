@@ -3323,8 +3323,8 @@ _OFFICIAL_INTEGRITY_HASHES = {
     "WolfMedia.py": "a9df1d2eafcf3aa745a585c88297ccb3299f84df2ecd45cee0101c7e03e7b15e",
     "WolfRuntime_main.lua": "d9a561ab808053fa2fff0c242700a0c7734bdb70be65747ac68f8071c247cfbb",
     "ui_dist/index.html": "9d3c6b16c3793dfdd031c343704543ffc9daa3890a29df9870629a614825de38",
-    "ui_dist/assets/index-BGh5pZPM.js": "4dacf20831a9b2ff1f6074aa36c302c870b2200ac3ecc15d179ba726d2024106",
-    "ui_dist/assets/index-zAgTD-yr.css": "eb212639ebca33b57c508fc5bff3f2d15fce18e5fab3494dc4215b1e059b77dc",
+    "ui_dist/assets/index-BGh5pZPM.js": "d3fffb6022eb6bb2400c5cae6a12f0ec4160f2f5c67a84dee37e5c1da7cdfd0d",
+    "ui_dist/assets/index-zAgTD-yr.css": "245a420f001cc2a1a7726b7a1dcac3b12ab5d08c32bc7b400ce68ffe3c411604",
 }
 
 

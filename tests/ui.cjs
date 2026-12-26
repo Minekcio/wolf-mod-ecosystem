@@ -55,6 +55,22 @@ const assert = require('node:assert/strict');
         await caption.waitFor({timeout:3000});
         for (const width of [980,1171,1280,1451,1541,1920]) {
           await page.setViewportSize({width,height:820});
+          const geometry = await page.evaluate(() => {
+            const header = document.querySelector('header');
+            const scroll = document.querySelector('.wolf-scroll');
+            const content = scroll.firstElementChild;
+            content.style.minHeight = '200vh';
+            scroll.scrollTop = 160;
+            const box = header.getBoundingClientRect();
+            const close = document.querySelector('.wolf-caption button:last-child').getBoundingClientRect();
+            const result = [box.top, box.bottom - scroll.getBoundingClientRect().top,
+              window.innerWidth - close.right, scroll.scrollTop, window.scrollY,
+              document.documentElement.scrollHeight - innerHeight];
+            scroll.scrollTop = 0;
+            content.style.minHeight = '';
+            return result;
+          });
+          assert.deepEqual(geometry,[0,0,0,160,0,0],scenario+' '+width+' '+geometry);
           const info = await page.evaluate(() => {
             const header = document.querySelector('header');
             const controls = header.querySelector('.wolf-caption').getBoundingClientRect();
@@ -97,6 +113,16 @@ const assert = require('node:assert/strict');
           if (process.env.WOLF_SCREENSHOTS)
             await page.screenshot({path:path.join(process.env.WOLF_SCREENSHOTS, scenario+'-'+theme+'.png')});
         }
+        const scroll = page.locator('.wolf-scroll');
+        await scroll.evaluate(el => {
+          el.firstElementChild.style.minHeight = '200vh';
+          el.scrollTop = 168;
+        });
+        const tabs = page.locator('header nav button');
+        await tabs.nth(1).click({timeout:2000});
+        await page.waitForFunction(()=>document.querySelector('.wolf-scroll').scrollTop === 0,null,{timeout:2000});
+        await tabs.first().click({timeout:2000});
+        await page.waitForFunction(()=>document.querySelector('.wolf-scroll').scrollTop === 168,null,{timeout:2000});
         await page.setViewportSize({width:1000,height:680});
         await picker.selectOption("microsoft");
         await page.reload();

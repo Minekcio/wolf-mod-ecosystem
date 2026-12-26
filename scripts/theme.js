@@ -114,3 +114,13 @@ function WolfCaption({language}) {
     control("close",pl?"Zamknij":"Close","M1 1l10 10M11 1L1 11")
   ]});
 }
+
+// Keep the title bar outside the scrollport, including when navigation wraps.
+function WolfShell({children:[header,...content],...props}) {
+  return $.jsxs("div",{...props,children:[header,
+    $.jsx("div",{className:"wolf-scroll",children:
+      $.jsx("div",{className:"wolf-content",children:content})})]});
+}
+function wolfScrollTarget() {
+  return document.querySelector(".wolf-frame .wolf-scroll") || document.scrollingElement;
+}

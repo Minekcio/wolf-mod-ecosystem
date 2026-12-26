@@ -153,6 +153,15 @@ def patch(app):
     else:
         source = source[:source.index('/* Wolf theme selector.')] + source[source.index('an.createRoot(document.getElementById'):]
 
+    if '$.jsxs(WolfShell,' not in source:
+        shell = '$.jsxs(`div`,{className:`min-h-screen bg-[#120D0A] text-[#F6EFE6] flex flex-col`,"data-sig":'
+        assert source.count(shell) == 2
+        source = source.replace(shell, shell.replace('`div`', 'WolfShell'))
+        assert source.count(']=window.scrollY,') == 2
+        assert source.count('window.scrollTo({top:t,behavior:') == 2
+        source = source.replace(']=window.scrollY,', ']=wolfScrollTarget().scrollTop,')
+        source = source.replace('window.scrollTo({top:t,behavior:', 'wolfScrollTarget().scrollTo({top:t,behavior:')
+
     before = 'an.createRoot(document.getElementById'
     assert source.count(before)==1
     script = (SCRIPTS/'theme.js').read_text('utf-8-sig')

@@ -70,3 +70,13 @@ html:not([data-theme="amber"]) .wolf-edition {background:var(--wf-primary);color
   .wolf-frame header > div:first-child {flex-wrap:wrap;gap:9px 16px;padding-bottom:8px}
   .wolf-frame header nav {order:3;width:100%;display:flex;flex-wrap:wrap}
 }
+
+.wolf-scroll,.wolf-content {display:contents}
+html.wolf-frame {overflow:hidden;scrollbar-gutter:auto}
+.wolf-frame [data-sig]:has(> .wolf-scroll) {height:100dvh;min-height:0}
+.wolf-frame header {flex:none}
+.wolf-frame .wolf-scroll {
+  display:block;flex:1;min-height:0;overflow:auto;scrollbar-width:thin;
+  scrollbar-gutter:stable;overflow-anchor:none;
+}
+.wolf-frame .wolf-content {display:flex;flex-direction:column;min-height:100%}
