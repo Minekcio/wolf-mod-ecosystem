@@ -71,7 +71,7 @@ If you prefer to inspect the code and compile the executables yourself:
 
 ---
 
-Build from a Git checkout or extract the complete GitHub source ZIP before running the batch file. Outputs go to `Wolf Mod Studio` and `Wolf Mod Loader`. The build keeps the source tree and Git metadata. Close any running copy in the target folder before rebuilding.
+Build from a Git checkout or extract the complete GitHub source ZIP before running the batch file. Outputs go to `Wolf Mod Studio` and `Wolf Mod Loader`. Inside a Git checkout, the source tree and `.git` are always preserved; when building from an extracted GitHub source ZIP (no `.git`), you can let the installer clean up source files after build so only the clean application folders remain. Close any running copy in the target folder before rebuilding.
 
 ### Importing mods
 

@@ -41,6 +41,8 @@ set "MSG_ERR_STUDIO=BLAD: Brak folderu Studio\Zbuduj_EXE.bat!"
 set "MSG_ERR_LOADER=BLAD: Brak folderu Loader\Zbuduj_Loader_EXE.bat!"
 set "MSG_TARGETS=Foldery docelowe:"
 set "MSG_DONE_BOTH=GOTOWE! Oba programy zostaly zbudowane:"
+set "MSG_CLEAN_PROMPT=Usunac pliki zrodlowe po zbudowaniu (zostana tylko czyste foldery aplikacji)? [T/N, domyslnie T]: "
+set "MSG_CLEANING=Sprzatanie plikow zrodlowych (zostaja tylko gotowe foldery aplikacji)..."
 goto SHOW_MENU
 
 :LANG_EN
@@ -59,6 +61,8 @@ set "MSG_ERR_STUDIO=ERROR: Missing Studio\Zbuduj_EXE.bat!"
 set "MSG_ERR_LOADER=ERROR: Missing Loader\Zbuduj_Loader_EXE.bat!"
 set "MSG_TARGETS=Target folders:"
 set "MSG_DONE_BOTH=DONE! Both applications were built:"
+set "MSG_CLEAN_PROMPT=Clean up source files after build (keep only clean application folders)? [Y/N, default Y]: "
+set "MSG_CLEANING=Cleaning up source files (keeping only clean application folders)..."
 goto SHOW_MENU
 
 :SHOW_MENU
@@ -83,6 +87,18 @@ set /p "BUILD_MODE=%MSG_MODE_PROMPT%"
 if "%BUILD_MODE%"=="" set "BUILD_MODE=1"
 echo.
 
+set "CLEAN_AFTER_BUILD=0"
+if not exist "%ROOT_DIR%\.git" (
+    set "CLEAN_CHOICE=Y"
+    set /p "CLEAN_CHOICE=%MSG_CLEAN_PROMPT%"
+    if /I "%CLEAN_CHOICE%"=="" set "CLEAN_CHOICE=Y"
+    if /I "%CLEAN_CHOICE%"=="Y" set "CLEAN_AFTER_BUILD=1"
+    if /I "%CLEAN_CHOICE%"=="T" set "CLEAN_AFTER_BUILD=1"
+    if /I "%CLEAN_CHOICE%"=="YES" set "CLEAN_AFTER_BUILD=1"
+    if /I "%CLEAN_CHOICE%"=="TAK" set "CLEAN_AFTER_BUILD=1"
+    echo.
+)
+
 if "%APP_CHOICE%"=="1" goto BUILD_WMS
 if "%APP_CHOICE%"=="2" goto BUILD_WML
 if "%APP_CHOICE%"=="3" goto BUILD_BOTH
@@ -104,6 +120,10 @@ if errorlevel 1 (
 )
 call :COPY_LEGAL_TO_DATA "%WMS_OUT%\Data"
 start "" "%WMS_OUT%\WolfStudio.exe"
+if "%CLEAN_AFTER_BUILD%"=="1" (
+    call :CLEAN_EXTRACTED_SOURCES
+    (goto) 2>nul & del "%~f0"
+)
 exit /b 0
 
 :BUILD_WML
@@ -119,6 +139,10 @@ if errorlevel 1 (
 )
 call :COPY_LEGAL_TO_DATA "%WML_OUT%\Data"
 start "" "%WML_OUT%\WolfLoader.exe"
+if "%CLEAN_AFTER_BUILD%"=="1" (
+    call :CLEAN_EXTRACTED_SOURCES
+    (goto) 2>nul & del "%~f0"
+)
 exit /b 0
 
 :BUILD_BOTH
@@ -155,10 +179,25 @@ echo   WMS: %WMS_OUT%\WolfStudio.exe
 echo   WML: %WML_OUT%\WolfLoader.exe
 echo ========================================================================
 start "" "%WMS_OUT%\WolfStudio.exe"
+if "%CLEAN_AFTER_BUILD%"=="1" (
+    call :CLEAN_EXTRACTED_SOURCES
+    (goto) 2>nul & del "%~f0"
+)
 exit /b 0
 
 :COPY_LEGAL_TO_DATA
 if not exist "%~1" exit /b 0
 if exist "%ROOT_DIR%\LICENSE" copy /Y "%ROOT_DIR%\LICENSE" "%~1\LICENSE" >nul 2>nul
 if exist "%ROOT_DIR%\THIRD-PARTY-LICENSES.md" copy /Y "%ROOT_DIR%\THIRD-PARTY-LICENSES.md" "%~1\THIRD-PARTY-LICENSES.md" >nul 2>nul
+exit /b 0
+
+:CLEAN_EXTRACTED_SOURCES
+if exist "%ROOT_DIR%\.git" exit /b 0
+echo %MSG_CLEANING%
+for %%D in (Studio Loader tests docs src public Tools node_modules dist .vscode .github) do (
+    if exist "%ROOT_DIR%\%%D" rmdir /S /Q "%ROOT_DIR%\%%D" 2>nul
+)
+for %%F in (.gitignore README.md LICENSE THIRD-PARTY-LICENSES.md package.json package-lock.json tsconfig.json vite.config.ts vite.config.js index.html) do (
+    if exist "%ROOT_DIR%\%%F" del /F /Q "%ROOT_DIR%\%%F" >nul 2>nul
+)
 exit /b 0

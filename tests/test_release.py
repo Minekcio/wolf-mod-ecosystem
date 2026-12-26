@@ -182,9 +182,13 @@ class ReleaseTests(unittest.TestCase):
                     self.assertEqual(actual, expected, entry)
         for bat in ROOT.glob("**/Zbuduj*.bat"):
             text = bat.read_text("utf-8").lower()
-            self.assertNotIn("clean_repo_clutter", text)
             self.assertNotIn("taskkill", text)
-            self.assertNotIn('del /f /q "%~f0"', text)
+            if "clean_extracted_sources" in text:
+                self.assertIn('if exist "%root_dir%\\.git" exit /b 0', text)
+                self.assertIn('if not exist "%root_dir%\\.git"', text)
+            else:
+                self.assertNotIn("clean_repo_clutter", text)
+                self.assertNotIn('del /f /q "%~f0"', text)
 
     def test_steam_libraries(self):
         folder = self.root / "Steam/steamapps"
