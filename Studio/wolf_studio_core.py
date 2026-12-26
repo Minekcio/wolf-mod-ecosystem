@@ -8961,7 +8961,7 @@ _ICON_SMALL = None
 _ICON_BIG = None
 # Page, caption text and window border. Keep in sync with scripts/theme.css.
 _THEMES = {
-    "github": ("#0d1117", "#f0f6fc", "#3d444d"),
+    "github": ("#010409", "#f0f6fc", "#30363d"),
     "microsoft": ("#f5f5f5", "#201f1e", "#d1d1d1"),
     "amber": ("#120d0a", "#f6efe6", "#120d0a"),
 }
@@ -9250,7 +9250,7 @@ def _check_bc7_decoder() -> bool:
 _OFFICIAL_UI_INTEGRITY_HASHES = {
     "ui_dist/index.html": "68404ea68e04b24505807a07be2ab4cac3b35a242e8f3214c7015a5da2b3c55d",
     "ui_dist/assets/index-BGh5pZPM.js": "69e495f2f8d829a44ffb74138a4c36cfd8c4205f8b0cf7c331e2166ed3f4c264",
-    "ui_dist/assets/index-zAgTD-yr.css": "0804a4a9207a6112c6521490c9aa16c2a20eef9845e655173a8f431cca962b95",
+    "ui_dist/assets/index-zAgTD-yr.css": "10d9f10c63d154482ea2e67342e076b3095f5c2ae304a4fd6ef24de052594764",
 }
 
 

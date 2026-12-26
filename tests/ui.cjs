@@ -58,9 +58,14 @@ const assert = require('node:assert/strict');
             end:document.querySelector('.wolf-theme').getBoundingClientRect().right
           }));
           assert.equal(info.theme,theme);
+          if (theme === 'github') {
+            const surfaces = await page.evaluate(() => ['page','panel','input'].map(key =>
+              getComputedStyle(document.documentElement).getPropertyValue('--wf-'+key).trim()));
+            assert.deepEqual(surfaces, Array(3).fill('#010409'));
+          }
           assert.equal(info.overflow,false);
           assert.ok(info.end <= page.viewportSize().width);
-          assert.equal(info.background, {microsoft:'rgb(245, 245, 245)',github:'rgb(13, 17, 23)',amber:'rgb(18, 13, 10)'}[theme]);
+          assert.equal(info.background, {microsoft:'rgb(245, 245, 245)',github:'rgb(1, 4, 9)',amber:'rgb(18, 13, 10)'}[theme]);
           if (process.env.WOLF_SCREENSHOTS)
             await page.screenshot({path:path.join(process.env.WOLF_SCREENSHOTS, scenario+'-'+theme+'.png')});
         }

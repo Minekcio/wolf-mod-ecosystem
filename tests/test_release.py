@@ -60,7 +60,7 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(studio._read_theme(), "amber")
             self.assertTrue(self.studio.set_shared_theme("github"))
             self.assertEqual(self.api.get_shared_theme(), "github")
-            self.assertEqual(loader._colorref(0), 0x17110d)
+            self.assertEqual(loader._colorref(0), 0x090401)
             self.assertFalse(self.api._shared_config_file().exists())
 
     def test_language_switch(self):

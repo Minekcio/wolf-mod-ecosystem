@@ -1,8 +1,8 @@
 ﻿/* Wolf theme tokens. GitHub palette from Primer's GitHub Dark Colorblind (Beta). */
 html[data-theme="github"] {
   color-scheme:dark;
-  --wf-page:#0d1117; --wf-panel:#161b22; --wf-input:#010409; --wf-raised:#212830;
-  --wf-hover:#2a313c; --wf-selected:#192b43; --wf-line:#3d444d; --wf-strong:#656c76;
+  --wf-page:#010409; --wf-panel:#010409; --wf-input:#010409; --wf-raised:#0d1117;
+  --wf-hover:#161b22; --wf-selected:#081c35; --wf-line:#30363d; --wf-strong:#656c76;
   --wf-ink:#f0f6fc; --wf-sub:#c9d1d9; --wf-muted:#9198a1; --wf-link:#4493f8;
   --wf-primary:#1f6feb; --wf-over:#2a7aef; --wf-on:#fff; --wf-active:#f78166;
   --wf-good:#58a6ff; --wf-goodfill:#1f6feb; --wf-goodbg:#10253f;
