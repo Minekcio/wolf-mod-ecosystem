@@ -1,0 +1,81 @@
+﻿import { execFileSync } from 'node:child_process';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { PNG } from 'pngjs';
+import { unzipSync, strFromU8 } from 'fflate';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+
+const server = fileURLToPath(new URL('./server.js', import.meta.url));
+async function connect(t, ...args) {
+  const client = new Client({ name: 'wolf-test', version: '1' });
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [server, ...args] }));
+  t.after(() => client.close());
+  return client;
+}
+
+test('stdio search, preview, export and library import', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wolf-test-'));
+  const library = path.join(root, 'Library');
+  fs.mkdirSync(library);
+  const original = path.join(root, '05_Referencje/Tekstury_2D/UI');
+  const ready = path.join(root, '08_Gotowe_Tekstury_2D/UI');
+  for (const dir of [original, ready]) fs.mkdirSync(dir, { recursive: true });
+  const png = width => PNG.sync.write(new PNG({ width, height: 4 }));
+  fs.writeFileSync(path.join(original, 'Icon.png'), png(4));
+  const client = await connect(t, root, library);
+  const call = (name, args = {}) => client.callTool({ name, arguments: args });
+  const read = async (...args) => JSON.parse((await call(...args)).content[0].text);
+  const query = { kind: 'ready', query: 'icon UI' };
+  assert.equal((await read('search_assets', query)).total, 0);
+  const edited = path.join(ready, 'Icon.png');
+  fs.writeFileSync(edited, png(8));
+  await call('refresh_index');
+  const { id } = (await read('search_assets', query)).items[0];
+  const args = { ids: [id], name: 'Icon', slug: 'icon' };
+  const reject = async (overrides = {}) =>
+    assert.equal((await call('build_texture_mod', { ...args, ...overrides })).isError, true);
+  await reject();
+  fs.writeFileSync(edited, png(4));
+  const preview = await call('preview_textures', { ids: [id] });
+  assert.equal(PNG.sync.read(Buffer.from(preview.content[1].data, 'base64')).width, 160);
+  await reject({ slug: '../outside' });
+  await reject({ ids: [id, id] });
+  await reject({ ids: ['0000000000000000'] });
+  const { filename } = await read('build_texture_mod', args);
+  await reject();
+  const zip = unzipSync(fs.readFileSync(path.join(root, filename)));
+  assert.deepEqual(Buffer.from(zip['textures/Icon.png']), fs.readFileSync(edited));
+  assert.equal(JSON.parse(strFromU8(zip['wolfmod.json'])).textures[0].targetPattern, 'Icon');
+  assert.ok(zip['runtime_rules.json']);
+  assert.equal((await call('import_texture_mod', args)).isError, true);
+  assert.equal((await read('list_mods')).total, 0);
+  await read('import_texture_mod', { ...args, confirm: true });
+  assert.deepEqual((await read('list_mods')).items, [filename]);
+  if (process.env.WOLF_TEST_PYTHON) {
+    const check = fileURLToPath(new URL('./check_loader.py', import.meta.url));
+    execFileSync(process.env.WOLF_TEST_PYTHON, ['-B', check, path.join(library, filename)]);
+    t.diagnostic('Loader recognized the package');
+  }
+  fs.rmSync(root, { recursive: true });
+});
+
+test('real Studio workspace (read only)', { skip: !process.env.WOLF_TEST_PROJECT }, async t => {
+  const client = await connect(t, process.env.WOLF_TEST_PROJECT);
+  const names = (await client.listTools()).tools.map(tool => tool.name);
+  assert.ok(!names.includes('import_texture_mod'));
+  for (const kind of ['catalog', 'original']) {
+    const response = await client.callTool({ name: 'search_assets', arguments: { kind, limit: 4 } });
+    const { total, items } = JSON.parse(response.content[0].text);
+    t.diagnostic(kind + ' entries: ' + total);
+    assert.ok(total > 0);
+    if (kind === 'original') {
+      const sheet = await client.callTool({ name: 'preview_textures', arguments: { ids: items.map(i => i.id) } });
+      assert.equal(sheet.content[1].mimeType, 'image/png');
+    }
+  }
+});

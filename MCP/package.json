@@ -1,0 +1,19 @@
+{
+  "name": "wolf-mod-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test",
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "fflate": "^0.8.4",
+    "pngjs": "^7.0.0",
+    "zod": "^4.6.7"
+  }
+}
