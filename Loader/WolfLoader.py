@@ -117,11 +117,11 @@ def _show_fatal_error(title: str, text: str) -> None:
 
 
 _OFFICIAL_INTEGRITY_HASHES = {
-    "wolf_loader_core.py": "0e6c22dd61c02e11f2968f1f481d0fbec012193ccf3497bf07e5cb3f709e3ae6",
-    "WolfMedia.py": "37b24204928780fa5e8eef211ee3f6a39f3c5d0b6a150692206417f026fa88cf",
+    "wolf_loader_core.py": "b21c2148a162dda4603b22f29fdacbda6b229200c16a04e5329bac048f395e6f",
+    "WolfMedia.py": "a9df1d2eafcf3aa745a585c88297ccb3299f84df2ecd45cee0101c7e03e7b15e",
     "WolfRuntime_main.lua": "d9a561ab808053fa2fff0c242700a0c7734bdb70be65747ac68f8071c247cfbb",
     "ui_dist/index.html": "e437a9944b033637c13eef6bc307439e80d514b65fd0649296a4d5ec1aae8d26",
-    "ui_dist/assets/index-BGh5pZPM.js": "352242a72c22ab7ea58235a9afff94a27e68dbd0ccccd0015207e6a03b4bde66",
+    "ui_dist/assets/index-BGh5pZPM.js": "f8dd573113ac9538971ffce7acddf48ff5f6c0e83b674ca4701526cc1da71e6b",
     "ui_dist/assets/index-zAgTD-yr.css": "89d37d5af5c2c9e51dc13cc1e6dc8008c6399352dc452253de0720169d287869",
 }
 

@@ -6,7 +6,7 @@ set "SCRIPT_DIR=%~dp0"
 if "%SCRIPT_DIR:~-1%"=="\" set "SCRIPT_DIR=%SCRIPT_DIR:~0,-1%"
 
 set "TARGET_DIR=%~1"
-if "%TARGET_DIR%"=="" set "TARGET_DIR=%SCRIPT_DIR%"
+if "%TARGET_DIR%"=="" set "TARGET_DIR=%SCRIPT_DIR%\Wolf Mod Studio"
 if "%TARGET_DIR:~-1%"=="\" set "TARGET_DIR=%TARGET_DIR:~0,-1%"
 
 set "BUILD_MODE=%~2"
@@ -64,7 +64,6 @@ set "MSG_PI_PIP=[PyInstaller] Instalacja pywebview i pyinstaller w czystym venv.
 set "MSG_PI_PIP_ERR=Blad instalacji pakietow Python. Sprawdz polaczenie z internetem lub wersje Pythona."
 set "MSG_PI_ERR=BLAD kompilacji PyInstaller! Sprzatam pliki tymczasowe..."
 set "MSG_SUCCESS=SUKCES! Zbudowano czysty folder programu:"
-set "MSG_CLEANING=Sprzatanie plikow zrodlowych budowania..."
 set "MSG_BACKUP_NOTE=Zachowano Twoje poprzednie pliki - ffmpeg.exe / AudioOutput w folderze .wms_user_backup\."
 set "MSG_FAIL_CLEAN=Posprzatano niedokonczone pliki budowania."
 goto AFTER_LANG
@@ -96,7 +95,6 @@ set "MSG_PI_PIP=[PyInstaller] Installing pywebview and pyinstaller in clean venv
 set "MSG_PI_PIP_ERR=Failed to install Python packages. Check your internet connection or Python version."
 set "MSG_PI_ERR=PyInstaller compilation ERROR! Cleaning up temporary files..."
 set "MSG_SUCCESS=SUCCESS! Built clean application folder:"
-set "MSG_CLEANING=Cleaning up build source files..."
 set "MSG_BACKUP_NOTE=Your previous user files - ffmpeg.exe / AudioOutput were kept in .wms_user_backup\."
 set "MSG_FAIL_CLEAN=Cleaned up incomplete build files."
 goto AFTER_LANG
@@ -116,7 +114,6 @@ if "%BUILD_MODE%"=="" (
 if "%BUILD_MODE%"=="" set "BUILD_MODE=1"
 echo.
 
-taskkill /F /IM WolfStudio.exe >nul 2>nul
 
 if not exist "WolfStudio.py" (
     echo %MSG_ERR_PY_SRC%
@@ -152,6 +149,10 @@ if not exist "ui_dist\index.html" (
     exit /b 1
 )
 
+if exist "%TARGET_DIR%\.git" (
+    echo Refusing to build over a Git checkout.
+    exit /b 1
+)
 if not exist "%TARGET_DIR%" mkdir "%TARGET_DIR%" >nul 2>nul
 
 set "BACKUP_DIR=%SCRIPT_DIR%\.wms_user_backup"
@@ -208,7 +209,7 @@ if not defined PY_CMD (
 
 echo %MSG_VENV%
 %PY_CMD% -m venv .venv_wms
-set "BUILD_PY=%PY_CMD%"
+if errorlevel 1 goto BUILD_FAIL
 if exist ".venv_wms\Scripts\python.exe" (
     set "BUILD_PY=.venv_wms\Scripts\python.exe"
 )
@@ -250,7 +251,7 @@ set "NUITKA_SLIM=--nofollow-import-to=pydoc --nofollow-import-to=doctest --nofol
 
 echo.
 echo %MSG_NUITKA_BUILD%
-"%BUILD_PY%" -m nuitka --standalone %NUITKA_CC% --windows-console-mode=disable --assume-yes-for-downloads %NUITKA_SLIM% --include-data-dir=ui_dist=Data/ui_dist --include-data-file=wolf_studio_core.py=Data/wolf_studio_core.py %NUITKA_ICON% --company-name="Minekcio" --product-name="Wolf Mod Studio" --file-description="Wolf Mod Studio - Character Mod Workshop" --copyright="Copyright 2026 Minekcio" --file-version=1.0.0.0 --product-version=1.0.0.0 --output-filename=WolfStudio.exe WolfStudio.py
+"%BUILD_PY%" -m nuitka --standalone %NUITKA_CC% --windows-console-mode=disable --assume-yes-for-downloads %NUITKA_SLIM% --include-data-dir=ui_dist=Data/ui_dist --include-data-file=wolf_studio_core.py=Data/wolf_studio_core.py %NUITKA_ICON% --company-name="Minekcio" --product-name="Wolf Mod Studio" --file-description="Wolf Mod Studio - Character Mod Workshop" --copyright="Copyright 2026 Minekcio" --file-version=1.0.1.0 --product-version=1.0.1.0 --output-filename=WolfStudio.exe WolfStudio.py
 if errorlevel 1 (
     echo %MSG_NUITKA_ERR%
     echo %MSG_NUITKA_RETRY%
@@ -358,6 +359,11 @@ if exist "%BACKUP_DIR%" (
 
 echo.
 echo ========================================================================
+if exist "%SCRIPT_DIR%\..\Loader\tools\repak.exe" (
+    if not exist "%TARGET_DIR%\Data\tools" mkdir "%TARGET_DIR%\Data\tools"
+    copy /Y "%SCRIPT_DIR%\..\Loader\tools\repak.exe" "%TARGET_DIR%\Data\tools\repak.exe" >nul
+    if errorlevel 1 goto BUILD_FAIL
+)
 echo %MSG_SUCCESS%
 echo   %TARGET_DIR%\WolfStudio.exe
 echo   %TARGET_DIR%\Data\
@@ -365,19 +371,7 @@ echo ========================================================================
 
 if "%NO_PAUSE%"=="1" exit /b 0
 
-echo %MSG_CLEANING%
-if exist "%SCRIPT_DIR%\WolfStudio.py" del /F /Q "%SCRIPT_DIR%\WolfStudio.py" >nul 2>nul
-if exist "%TARGET_DIR%\Data\wolf_studio_core.py" (
-    if exist "%SCRIPT_DIR%\wolf_studio_core.py" del /F /Q "%SCRIPT_DIR%\wolf_studio_core.py" >nul 2>nul
-)
-if exist "%TARGET_DIR%\Data\ui_dist\index.html" (
-    if exist "%SCRIPT_DIR%\ui_dist" rmdir /S /Q "%SCRIPT_DIR%\ui_dist" 2>nul
-)
-if exist "%SCRIPT_DIR%\version_info.txt" del /F /Q "%SCRIPT_DIR%\version_info.txt" >nul 2>nul
-if exist "%SCRIPT_DIR%\wolf_icon.ico" del /F /Q "%SCRIPT_DIR%\wolf_icon.ico" >nul 2>nul
-if exist "%SCRIPT_DIR%\README.txt" del /F /Q "%SCRIPT_DIR%\README.txt" >nul 2>nul
 start "" "%TARGET_DIR%\WolfStudio.exe"
-start "" /b cmd /c "ping -n 3 127.0.0.1 >nul & del /f /q "%~f0" >nul 2>nul"
 exit /b 0
 
 :BUILD_FAIL
