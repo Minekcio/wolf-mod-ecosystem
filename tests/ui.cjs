@@ -29,6 +29,10 @@ const assert = require('node:assert/strict');
           {author:{},name:null,gameEdition:42,textures:[null,{},'A.png'],movies:'clip',texts:[{file:'a',virtualPath:{}}]};
         const mods = [{id:'test',filename:'test.wolfmod',sizeKb:10,order:0,enabled:true,manifest}];
         window.pywebview = {api:{
+          ...(['legacy','studio'].includes(scenario) ? {window_frame: async action=>{
+            (window.actions ||= []).push(action);
+            return {maximized: true};
+          }} : {}),
           get_shared_lang:async()=>({lang:'en'}),check_integrity:async()=>({verified:true}),
           get_setup_status:async()=>({welcomeDismissed:true}),
           ...(scenario==='studio' ? {get_env_info:async()=>({isDesktop:true})} :
@@ -47,6 +51,26 @@ const assert = require('node:assert/strict');
         assert.match(await page.locator('body').innerText(),/Unknown/);
       }
       if (scenario === 'legacy' || scenario === 'studio') {
+        const caption = page.locator('.wolf-caption');
+        await caption.waitFor({timeout:3000});
+        for (const width of [980,1171,1280,1451,1541,1920]) {
+          await page.setViewportSize({width,height:820});
+          const info = await page.evaluate(() => {
+            const header = document.querySelector('header');
+            const controls = header.querySelector('.wolf-caption').getBoundingClientRect();
+            const overlap = [...header.querySelectorAll('button, label')].some(b=>{
+              const r = b.getBoundingClientRect();
+              return !b.closest('.wolf-caption') && r.right > controls.left && r.top < controls.bottom;
+            });
+            return [getComputedStyle(header).appRegion, getComputedStyle(header.querySelector('button')).appRegion,
+              overlap, header.scrollWidth > header.clientWidth, Math.round(controls.right - header.getBoundingClientRect().right)];
+          });
+          assert.deepEqual(info,['drag','no-drag',false,false,0],scenario+' width '+width+' '+JSON.stringify(info));
+        }
+        for (const button of ['Minimize','Restore','Close'])
+          await caption.getByRole('button',{name:button}).click({timeout:2000});
+        assert.deepEqual(await page.evaluate(()=>window.actions.slice(-3)),['minimize','toggle','close']);
+        await page.setViewportSize({width:1360,height:820});
         const picker = page.locator('.wolf-theme select').first();
         await picker.waitFor({state:'attached'});
         assert.deepEqual(await picker.locator('option').allTextContents(), ['Classic','GitHub','Office']);
@@ -82,6 +106,8 @@ const assert = require('node:assert/strict');
         assert.ok(box && box.x > 0 && box.x + box.width <= 1000);
       }
 
+      if (scenario === 'malformed' || scenario === 'boundary')
+        assert.equal(await page.locator('.wolf-caption').count(),0);
       assert.deepEqual(errors,[]);
       await page.close();
       console.log('PASS',scenario);

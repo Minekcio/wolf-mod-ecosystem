@@ -34,6 +34,8 @@ Both apps start in **English** by default and include a 1-click **EN / PL** lang
 
 Use the palette menu next to PL / EN in either app. **GitHub** uses the near-black sidebar background (`#010409`) with the blue and orange colors of the GitHub Dark Colorblind (Beta) VS Code theme and is the default. **Office** pairs white panels and blue controls with Segoe UI. **Classic** restores the original palette. Both desktop apps read the same preference from `%LOCALAPPDATA%\WolfModEcosystem\theme.txt` on startup and when refocused. Texture data and exported assets keep their original colors.
 
+On Windows, drag empty header space to move the window or double-click to maximize and restore. Use the buttons at the right to minimize, restore or maximize, and close. Launch either executable with `--native-titlebar` to keep the standard Windows caption. The standard caption is also used if the WebView2 runtime lacks native drag support.
+
 ## Screenshots
 
 ### Wolf Mod Studio (WMS) - Extractor, 2D Gallery & AudioSwap A/B
