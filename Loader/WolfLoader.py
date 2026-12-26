@@ -117,11 +117,11 @@ def _show_fatal_error(title: str, text: str) -> None:
 
 
 _OFFICIAL_INTEGRITY_HASHES = {
-    "wolf_loader_core.py": "28cb363c48b3bec055c56a8709028cece573784cff52c384fb586cdafbf19e45",
+    "wolf_loader_core.py": "094e8bff1ffa5edb85cff6538199e77571192d0f6bbec1b593466518260a5aaf",
     "WolfMedia.py": "a9df1d2eafcf3aa745a585c88297ccb3299f84df2ecd45cee0101c7e03e7b15e",
     "WolfRuntime_main.lua": "d9a561ab808053fa2fff0c242700a0c7734bdb70be65747ac68f8071c247cfbb",
     "ui_dist/index.html": "9d3c6b16c3793dfdd031c343704543ffc9daa3890a29df9870629a614825de38",
-    "ui_dist/assets/index-BGh5pZPM.js": "69e495f2f8d829a44ffb74138a4c36cfd8c4205f8b0cf7c331e2166ed3f4c264",
+    "ui_dist/assets/index-BGh5pZPM.js": "1419fbb2db91dd7b994c7b40b8c40498fc9842bc536137ca05511f19823482bf",
     "ui_dist/assets/index-zAgTD-yr.css": "10d9f10c63d154482ea2e67342e076b3095f5c2ae304a4fd6ef24de052594764",
 }
 

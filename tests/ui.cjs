@@ -48,9 +48,13 @@ const assert = require('node:assert/strict');
       }
       if (scenario === 'legacy' || scenario === 'studio') {
         const picker = page.locator('.wolf-theme select').first();
+        await picker.waitFor({state:'attached'});
+        assert.deepEqual(await picker.locator('option').allTextContents(), ['Classic','GitHub','Office']);
         for (const theme of ['microsoft','github','amber']) {
           await picker.selectOption(theme,{timeout:2500});
           await page.waitForTimeout(360);
+          assert.equal(await picker.locator('..').locator('span').first().textContent(),
+            {amber:'Classic',github:'GitHub',microsoft:'Office'}[theme]);
           const info = await page.evaluate(() => ({
             theme: document.documentElement.dataset.theme,
             background: getComputedStyle(document.body).backgroundColor,
