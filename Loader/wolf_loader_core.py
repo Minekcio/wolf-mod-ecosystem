@@ -2145,21 +2145,34 @@ class WolfLoaderApi:
             info.update(signature=stamp,files={n:digest(stage/n) for n in filenames})
             (stage/marker.name).write_text(json.dumps(info,indent=2),encoding="utf-8")
             dest.mkdir(parents=True,exist_ok=True)
-            saved, installed = [], []
-            try:
-                for name in [*reversed(filenames),marker.name]:
-                    if (dest/name).exists():
-                        (dest/name).replace(stage/("old-"+name))
-                        saved.append(name)
-                for name in [*filenames,marker.name]:
-                    (stage/name).replace(dest/name)
-                    installed.append(name)
-            except Exception:
-                for name in reversed(installed):
-                    (dest/name).unlink(missing_ok=True)
-                for name in reversed(saved):
-                    (stage/("old-"+name)).replace(dest/name)
-                raise
+            # Path.replace cannot cross volumes (WinError 17). Copy only the
+            # verified output to the destination drive before moving live files.
+            from contextlib import nullcontext
+            cross_volume = stage.stat().st_dev != dest.stat().st_dev
+            staging = (tempfile.TemporaryDirectory(prefix=".wml-", dir=dest)
+                       if cross_volume else nullcontext(stage))
+            with staging as local:
+                local = Path(local)
+                if cross_volume:
+                    for name in [*filenames, marker.name]:
+                        shutil.copyfile(stage / name, local / name)
+                        if digest(local / name) != digest(stage / name):
+                            raise OSError(f"WolfMedia copy verification failed: {name}")
+                saved, installed = [], []
+                try:
+                    for name in [*reversed(filenames),marker.name]:
+                        if (dest/name).exists():
+                            (dest/name).replace(local/("old-"+name))
+                            saved.append(name)
+                    for name in [*filenames,marker.name]:
+                        (local/name).replace(dest/name)
+                        installed.append(name)
+                except Exception:
+                    for name in reversed(installed):
+                        (dest/name).unlink(missing_ok=True)
+                    for name in reversed(saved):
+                        (local/("old-"+name)).replace(dest/name)
+                    raise
             return info
 
 
