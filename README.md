@@ -30,6 +30,10 @@ Both apps start in **English** by default and include a 1-click **EN / PL** lang
 
 ---
 
+### Appearance
+
+Use the palette menu next to PL / EN in either app. **GitHub Dark Colorblind** uses the blue and orange colors of the GitHub Dark Colorblind (Beta) VS Code theme and is the default. **Microsoft Light** pairs white panels and blue controls with Segoe UI. **Amber Classic** restores the original palette. Both desktop apps read the same preference from `%LOCALAPPDATA%\WolfModEcosystem\theme.txt` on startup and when refocused. Texture data and exported assets keep their original colors.
+
 ## Screenshots
 
 ### Wolf Mod Studio (WMS) - Extractor, 2D Gallery & AudioSwap A/B

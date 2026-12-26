@@ -46,6 +46,33 @@ const assert = require('node:assert/strict');
         await page.waitForTimeout(200);
         assert.match(await page.locator('body').innerText(),/Unknown/);
       }
+      if (scenario === 'legacy' || scenario === 'studio') {
+        const picker = page.locator('.wolf-theme select').first();
+        for (const theme of ['microsoft','github','amber']) {
+          await picker.selectOption(theme,{timeout:2500});
+          await page.waitForTimeout(360);
+          const info = await page.evaluate(() => ({
+            theme: document.documentElement.dataset.theme,
+            background: getComputedStyle(document.body).backgroundColor,
+            overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+            end:document.querySelector('.wolf-theme').getBoundingClientRect().right
+          }));
+          assert.equal(info.theme,theme);
+          assert.equal(info.overflow,false);
+          assert.ok(info.end <= page.viewportSize().width);
+          assert.equal(info.background, {microsoft:'rgb(245, 245, 245)',github:'rgb(13, 17, 23)',amber:'rgb(18, 13, 10)'}[theme]);
+          if (process.env.WOLF_SCREENSHOTS)
+            await page.screenshot({path:path.join(process.env.WOLF_SCREENSHOTS, scenario+'-'+theme+'.png')});
+        }
+        await page.setViewportSize({width:1000,height:680});
+        await picker.selectOption("microsoft");
+        await page.reload();
+        await picker.waitFor({state:"attached"});
+        assert.equal(await picker.inputValue(), "microsoft");
+        const box = await picker.boundingBox();
+        assert.ok(box && box.x > 0 && box.x + box.width <= 1000);
+      }
+
       assert.deepEqual(errors,[]);
       await page.close();
       console.log('PASS',scenario);

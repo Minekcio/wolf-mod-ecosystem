@@ -47,6 +47,22 @@ class ReleaseTests(unittest.TestCase):
         self.api._build_state_payload = lambda ok, message: (ok, message)
         self.api._state = {}
 
+    def test_shared_theme_roundtrip(self):
+        self.api._window = self.studio._window = None
+        with patch.object(loader, "_active_theme", "github"), patch.object(studio, "_active_theme", "github"):
+            self.assertEqual(self.api.get_shared_theme(), "github")
+            self.assertTrue(self.api.set_shared_theme("microsoft"))
+            self.assertEqual(self.studio.get_shared_theme(), "microsoft")
+            self.assertEqual(studio._colorref(0), 0xf5f5f5)
+            self.assertTrue(self.studio.set_shared_theme("amber"))
+            self.assertEqual(self.api.get_shared_theme(), "amber")
+            self.assertFalse(self.api.set_shared_theme("invalid"))
+            self.assertEqual(studio._read_theme(), "amber")
+            self.assertTrue(self.studio.set_shared_theme("github"))
+            self.assertEqual(self.api.get_shared_theme(), "github")
+            self.assertEqual(loader._colorref(0), 0x17110d)
+            self.assertFalse(self.api._shared_config_file().exists())
+
     def test_language_switch(self):
         for lang, profile, folder, error, detail in [
             ("en", "Enter a profile name.", "Folder does not exist.", "Package deployment failed", "Lua pattern"),

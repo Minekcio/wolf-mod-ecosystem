@@ -8,7 +8,7 @@ For the UI smoke tests, make Playwright available to Node and install Edge, or s
 
     node tests/ui.cjs
 
-The public tree contains compiled UI bundles only. The recovery boundary and defensive manifest handling are reproduced by running `python scripts/patch_ui.py` against the original v1.0.0 bundles. Port the guards to the JSX source before rebuilding that frontend. The script rejects unknown bundle anchors. The integrity test checks both launchers and both core modules against normalized file hashes.
+The public tree contains compiled UI bundles only. The recovery boundary and defensive manifest handling are reproduced by running `python scripts/patch_ui.py` against the original v1.0.0 bundles. Run `python scripts/apply_themes.py` after that step to apply the theme mapping and inject the picker from `scripts/theme.js` and `scripts/theme.css`. Port the guards to the JSX source before rebuilding that frontend. The script rejects unknown bundle anchors. The integrity test checks both launchers and both core modules against normalized file hashes.
 
 ## Manual smoke checks
 

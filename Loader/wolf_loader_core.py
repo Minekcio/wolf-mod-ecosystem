@@ -855,6 +855,27 @@ class WolfLoaderApi:
     def check_integrity(self):
         return _verify_official_integrity()
 
+    def get_shared_theme(self):
+        theme = _read_theme()
+        if theme != _active_theme:
+            _apply_theme(self._window, theme)
+        return theme
+
+    def set_shared_theme(self, theme: str):
+        if theme not in _THEMES:
+            return False
+        target = _theme_path()
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=target.parent) as folder:
+                tmp = Path(folder) / target.name
+                tmp.write_text(theme, encoding="utf-8")
+                tmp.replace(target)
+        except OSError:
+            return False
+        _apply_theme(self._window, theme)
+        return True
+
     def get_shared_lang(self):
         try:
             cfg_file = self._shared_config_file()
@@ -2915,7 +2936,43 @@ def _hook_winforms_dark_events(window):
 
 _ICON_SMALL = None
 _ICON_BIG = None
-_DARK_BRUSH = None
+# Page, caption text and window border. Keep in sync with scripts/theme.css.
+_THEMES = {
+    "github": ("#0d1117", "#f0f6fc", "#3d444d"),
+    "microsoft": ("#f5f5f5", "#201f1e", "#d1d1d1"),
+    "amber": ("#120d0a", "#f6efe6", "#120d0a"),
+}
+
+
+def _theme_path():
+    return Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "WolfModEcosystem/theme.txt"
+
+
+def _read_theme():
+    try:
+        value = _theme_path().read_text("utf-8").strip()
+        if value in _THEMES:
+            return value
+    except (OSError, UnicodeError):
+        pass
+    return "github"
+
+
+_active_theme = _read_theme()
+_THEME_BRUSHES = {}
+
+
+def _colorref(index):
+    return int.from_bytes(bytes.fromhex(_THEMES[_active_theme][index][1:]), "little")
+
+
+def _apply_theme(window, theme):
+    global _active_theme
+    _active_theme = theme
+    if window is not None:
+        _sync_winforms_backcolor(window)
+        apply_windows_dwm_theme(window, pulse_frame=True)
+
 
 
 def _find_icon_path() -> Path | None:
@@ -2990,11 +3047,11 @@ def _sync_winforms_backcolor(window):
             return
         from System.Drawing import Color, Icon  # type: ignore
 
-        dark_col = Color.FromArgb(18, 13, 10)
+        page_color = Color.FromArgb(*bytes.fromhex(_THEMES[_active_theme][0][1:]))
         icon_path = _find_icon_path()
 
         def _apply_native():
-            native.BackColor = dark_col
+            native.BackColor = page_color
             if icon_path and icon_path.is_file():
                 try:
                     native.Icon = Icon(str(icon_path))
@@ -3014,7 +3071,6 @@ def _sync_winforms_backcolor(window):
 
 
 def _apply_dwm_on_hwnd(hwnd: int, pulse_frame: bool = True):
-    global _DARK_BRUSH
     if not hwnd:
         return
     dwmapi = ctypes.windll.dwmapi
@@ -3053,24 +3109,25 @@ def _apply_dwm_on_hwnd(hwnd: int, pulse_frame: bool = True):
         gdi32 = ctypes.windll.gdi32
         gdi32.CreateSolidBrush.argtypes = [ctypes.c_uint]
         gdi32.CreateSolidBrush.restype = ctypes.c_void_p
-        if not _DARK_BRUSH:
-            _DARK_BRUSH = gdi32.CreateSolidBrush(0x000A0D12)
-        if _DARK_BRUSH:
+        color = _colorref(0)
+        if color not in _THEME_BRUSHES:
+            _THEME_BRUSHES[color] = gdi32.CreateSolidBrush(color)
+        if _THEME_BRUSHES[color]:
             set_cls = getattr(user32, "SetClassLongPtrW", None) or getattr(user32, "SetClassLongW", None)
             if set_cls is not None:
                 set_cls.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
                 set_cls.restype = ctypes.c_void_p
-                set_cls(hwnd, -10, _DARK_BRUSH)
+                set_cls(hwnd, -10, _THEME_BRUSHES[color])
     except Exception:
         pass
 
-    use_dark = ctypes.c_int(1)
+    use_dark = ctypes.c_int(_active_theme != "microsoft")
     for attr in (20, 19):
         dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(use_dark), ctypes.sizeof(use_dark))
 
-    caption = ctypes.c_int(0x000A0D12)
-    text = ctypes.c_int(0x00E6EFF6)
-    border = ctypes.c_int(0x000A0D12)
+    caption = ctypes.c_int(_colorref(0))
+    text = ctypes.c_int(_colorref(1))
+    border = ctypes.c_int(_colorref(2))
     dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(caption), ctypes.sizeof(caption))
     dwmapi.DwmSetWindowAttribute(hwnd, 36, ctypes.byref(text), ctypes.sizeof(text))
     dwmapi.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(border), ctypes.sizeof(border))
@@ -3137,9 +3194,9 @@ def _show_error_box(title: str, text: str):
 _OFFICIAL_INTEGRITY_HASHES = {
     "WolfMedia.py": "a9df1d2eafcf3aa745a585c88297ccb3299f84df2ecd45cee0101c7e03e7b15e",
     "WolfRuntime_main.lua": "d9a561ab808053fa2fff0c242700a0c7734bdb70be65747ac68f8071c247cfbb",
-    "ui_dist/index.html": "e437a9944b033637c13eef6bc307439e80d514b65fd0649296a4d5ec1aae8d26",
-    "ui_dist/assets/index-BGh5pZPM.js": "f8dd573113ac9538971ffce7acddf48ff5f6c0e83b674ca4701526cc1da71e6b",
-    "ui_dist/assets/index-zAgTD-yr.css": "89d37d5af5c2c9e51dc13cc1e6dc8008c6399352dc452253de0720169d287869",
+    "ui_dist/index.html": "9d3c6b16c3793dfdd031c343704543ffc9daa3890a29df9870629a614825de38",
+    "ui_dist/assets/index-BGh5pZPM.js": "69e495f2f8d829a44ffb74138a4c36cfd8c4205f8b0cf7c331e2166ed3f4c264",
+    "ui_dist/assets/index-zAgTD-yr.css": "0804a4a9207a6112c6521490c9aa16c2a20eef9845e655173a8f431cca962b95",
 }
 
 
@@ -3220,7 +3277,7 @@ def main():
         width=1280,
         height=820,
         min_size=(980, 640),
-        background_color="#120D0A",
+        background_color=_THEMES[_active_theme][0],
         resizable=True,
         maximized=True,
         hidden=True,

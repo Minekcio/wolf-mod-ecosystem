@@ -42,7 +42,7 @@ class WolfErrorBoundary extends T.Component {
 
 
 def patch(js):
-    if GUARDS in js:
+    if 'class WolfErrorBoundary extends T.Component' in js:
         return js
     for old, new in [
         ('Y=T.useCallback((e,t)=>{e&&(e.librarySignature',

@@ -1,0 +1,47 @@
+﻿/* Wolf theme tokens. GitHub palette from Primer's GitHub Dark Colorblind (Beta). */
+html[data-theme="github"] {
+  color-scheme:dark;
+  --wf-page:#0d1117; --wf-panel:#161b22; --wf-input:#010409; --wf-raised:#212830;
+  --wf-hover:#2a313c; --wf-selected:#192b43; --wf-line:#3d444d; --wf-strong:#656c76;
+  --wf-ink:#f0f6fc; --wf-sub:#c9d1d9; --wf-muted:#9198a1; --wf-link:#4493f8;
+  --wf-primary:#1f6feb; --wf-over:#2a7aef; --wf-on:#fff; --wf-active:#f78166;
+  --wf-good:#58a6ff; --wf-goodfill:#1f6feb; --wf-goodbg:#10253f;
+  --wf-bad:#f0883e; --wf-badfill:#9b4714; --wf-badbg:#342116;
+  --wf-warn:#e3b341; --wf-warnbg:#302715; --wf-other:#d2a8ff;
+  --wf-track:#010409; --wf-thumb:#484f58;
+}
+html[data-theme="microsoft"] {
+  color-scheme:light;
+  --font-sans:"Segoe UI",system-ui,sans-serif; --font-display:var(--font-sans);
+  --wf-page:#f5f5f5; --wf-panel:#fff; --wf-input:#fff; --wf-raised:#f0f0f0;
+  --wf-hover:#e6eff9; --wf-selected:#deecf9; --wf-line:#d1d1d1; --wf-strong:#8a8886;
+  --wf-ink:#201f1e; --wf-sub:#323130; --wf-muted:#605e5c; --wf-link:#005a9e;
+  --wf-primary:#0078d4; --wf-over:#106ebe; --wf-on:#fff; --wf-active:#0078d4;
+  --wf-good:#107c10; --wf-goodfill:#107c10; --wf-goodbg:#dff6dd;
+  --wf-bad:#a4262c; --wf-badfill:#b10e1e; --wf-badbg:#fde7e9;
+  --wf-warn:#835100; --wf-warnbg:#fff4ce; --wf-other:#5c2d91;
+  --wf-track:#f3f2f1; --wf-thumb:#a19f9d;
+}
+html:is([data-theme="github"],[data-theme="microsoft"]) {
+  --color-emerald-200:var(--wf-good); --color-emerald-300:var(--wf-good);
+  --color-emerald-400:var(--wf-good); --color-emerald-500:var(--wf-good);
+  --color-emerald-700:var(--wf-good); --color-emerald-950:var(--wf-goodbg);
+  --color-red-300:var(--wf-bad); --color-red-800:var(--wf-bad); --color-red-950:var(--wf-badbg);
+  accent-color:var(--wf-primary);
+}
+.wolf-theme {
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  position:relative;flex-shrink:0;height:31px;padding:0 9px;cursor:pointer;
+  background:var(--wf-panel,#18120e);color:var(--wf-ink,#f6efe6);
+  border:1px solid var(--wf-line,#35281f);border-radius:8px;font-size:12px;font-weight:600;
+}
+.wolf-theme svg:first-child {color:var(--wf-link,#e59a3c)}
+.wolf-theme:hover {background:var(--wf-hover,#31251d)}
+.wolf-theme:focus-within {outline:2px solid var(--wf-link,#e59a3c);outline-offset:2px}
+.wolf-theme select {position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.wolf-theme option {color:var(--wf-ink,#f6efe6);background:var(--wf-panel,#18120e)}
+.wolf-theme [role=alert] {position:absolute;top:110%;background:var(--wf-panel,#18120e);color:var(--wf-bad,#e88a8a);padding:8px}
+@media(max-width:1380px){.wolf-theme span:first-of-type{display:none}}
+@media(max-width:1150px){.wolf-theme svg:nth-of-type(2){display:none}.wolf-theme{padding:0 6px}}
+
+html:not([data-theme="amber"]) .wolf-edition {background:var(--wf-primary);color:var(--wf-on)}

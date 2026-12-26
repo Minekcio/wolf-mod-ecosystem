@@ -119,10 +119,10 @@ def _show_fatal_error(title: str, text: str) -> None:
 
 
 _OFFICIAL_INTEGRITY_HASHES = {
-    "wolf_studio_core.py": "89dc575dd76d0e69e0cd6520092fd4bce108ed12e5bdd1fbe89d1584b14300da",
-    "ui_dist/index.html": "7bc3e05520dcba8b1ef43b033e280d6c4e340e7cee18b7336ab3fb5560ff896a",
-    "ui_dist/assets/index-BGh5pZPM.js": "f8dd573113ac9538971ffce7acddf48ff5f6c0e83b674ca4701526cc1da71e6b",
-    "ui_dist/assets/index-zAgTD-yr.css": "89d37d5af5c2c9e51dc13cc1e6dc8008c6399352dc452253de0720169d287869",
+    "wolf_studio_core.py": "d77919363285f4b2d609dd97e925b29c1db7fe2963f06e887d895df49da82a86",
+    "ui_dist/index.html": "68404ea68e04b24505807a07be2ab4cac3b35a242e8f3214c7015a5da2b3c55d",
+    "ui_dist/assets/index-BGh5pZPM.js": "69e495f2f8d829a44ffb74138a4c36cfd8c4205f8b0cf7c331e2166ed3f4c264",
+    "ui_dist/assets/index-zAgTD-yr.css": "0804a4a9207a6112c6521490c9aa16c2a20eef9845e655173a8f431cca962b95",
 }
 
 
