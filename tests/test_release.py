@@ -189,6 +189,14 @@ class ReleaseTests(unittest.TestCase):
             else:
                 self.assertNotIn("clean_repo_clutter", text)
                 self.assertNotIn('del /f /q "%~f0"', text)
+        for app, exe, bat_name in (
+            ("Studio", "WolfStudio.exe.config", "Zbuduj_EXE.bat"),
+            ("Loader", "WolfLoader.exe.config", "Zbuduj_Loader_EXE.bat"),
+        ):
+            cfg = ROOT / app / exe
+            self.assertTrue(cfg.is_file(), f"Missing {cfg}")
+            self.assertIn('loadFromRemoteSources enabled="true"', cfg.read_text("utf-8"))
+            self.assertIn(exe.lower(), (ROOT / app / bat_name).read_text("utf-8").lower())
 
     def test_steam_libraries(self):
         folder = self.root / "Steam/steamapps"

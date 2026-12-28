@@ -343,6 +343,9 @@ goto BUILD_DONE
 
 :BUILD_DONE
 if not exist "%TARGET_DIR%\Data" mkdir "%TARGET_DIR%\Data" >nul 2>nul
+if exist "WolfLoader.exe.config" (
+    copy /Y "WolfLoader.exe.config" "%TARGET_DIR%\WolfLoader.exe.config" >nul 2>nul
+)
 if exist "README.txt" (
     copy /Y "README.txt" "%TARGET_DIR%\Data\README.txt" >nul 2>nul
 )
@@ -352,6 +355,7 @@ if exist "WolfRuntime_main.lua" (
 if exist "tools" (
     if not exist "%TARGET_DIR%\Data\tools" mkdir "%TARGET_DIR%\Data\tools" >nul 2>nul
     xcopy /E /I /Y /Q "tools\*" "%TARGET_DIR%\Data\tools\" >nul 2>nul
+    if exist "%TARGET_DIR%\Data\tools\oo2core_9_win64.dll" del /F /Q "%TARGET_DIR%\Data\tools\oo2core_9_win64.dll" >nul 2>nul
 )
 
 if exist "%BACKUP_DIR%\Library" (

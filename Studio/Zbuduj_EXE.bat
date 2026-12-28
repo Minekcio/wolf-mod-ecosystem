@@ -336,6 +336,9 @@ goto BUILD_DONE
 
 :BUILD_DONE
 if not exist "%TARGET_DIR%\Data" mkdir "%TARGET_DIR%\Data" >nul 2>nul
+if exist "WolfStudio.exe.config" (
+    copy /Y "WolfStudio.exe.config" "%TARGET_DIR%\WolfStudio.exe.config" >nul 2>nul
+)
 if exist "README.txt" (
     copy /Y "README.txt" "%TARGET_DIR%\Data\README.txt" >nul 2>nul
 )
