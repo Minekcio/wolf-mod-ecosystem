@@ -9226,8 +9226,8 @@ def _check_bc7_decoder() -> bool:
 
 
 _OFFICIAL_UI_INTEGRITY_HASHES = {
-    "ui_dist/index.html": "4d023c7ae4c930fa5909e7f91caecbb2b44b7fa51b5ea2d2a584745bcbfe7b0f",
-    "ui_dist/assets/index-DgttNs1X.js": "a038c935cf33c8ae9771bf142f797747a1cd68acb9fea4f5c579d64195b51941",
+    "ui_dist/index.html": "8f64f3848592a065aa059a15a48b458ead3fe49135a89e01599ed2c02e04d5de",
+    "ui_dist/assets/index-CTv5W0Qs.js": "526a013ffa204718144e78bc05a16d11b2088b999de5ef1b7e32d8a9ba7ce62d",
     "ui_dist/assets/index-yKhu_zo8.css": "de0491b6851f2e4394b1372180564fef93a7a116dfa3938b0b0b5066a39c6abf",
 }
 

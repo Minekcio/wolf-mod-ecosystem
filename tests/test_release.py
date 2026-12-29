@@ -315,6 +315,58 @@ class ReleaseTests(unittest.TestCase):
             ok4, _ = self.api.import_wolfmod_base64("bad_pak.zip", base64.b64encode(bad_pak).decode())
             self.assertFalse(ok4)
 
+    def test_senkomod_direct_and_zip_wrapped_conversion(self):
+        senko_manifest = {
+            "format": "senko.workshop",
+            "version": 2,
+            "game": "PUKEY_GODDESS_SHOT_TRICK",
+            "title": "Miku Teal | Workshop 1.5.1",
+            "author": "TestAuthor",
+            "character_name": "Miku",
+            "items": [
+                {"key": "ad51bfa540dbe95e00000001", "kind": "Image", "name": "T_FamMouth_STANDBY_A_TYPEA_01_A1.png"},
+                {"key": "1d822d429dd60017d02f8a38", "kind": "Video", "name": "T_EVENT_010_090.mp4"},
+                {"key": "99887766554433221100aabb", "kind": "Audio", "name": "VO_Fam_01.wav"},
+            ],
+        }
+        senko_bytes = archive({
+            "manifest.json": json.dumps(senko_manifest),
+            "media/ad51bfa540dbe95e00000001.png": b"\x89PNG\r\n\x1a\nIMG",
+            "media/1d822d429dd60017d02f8a38.mp4": b"MP4BYTES",
+            "media/99887766554433221100aabb.wav": b"RIFFWAVE",
+        })
+        # 1. Direct .senkomod import
+        ok, msg = self.api.import_wolfmod_base64("Miku-Teal-1.5.1.senkomod", base64.b64encode(senko_bytes).decode())
+        self.assertTrue(ok, msg)
+        self.assertIn("senkomod", msg.lower())
+        pkg = self.root / "Miku-Teal-1.5.1.wolfmod"
+        self.assertTrue(pkg.is_file())
+        with zipfile.ZipFile(pkg) as zf:
+            names = set(zf.namelist())
+            self.assertIn("wolfmod.json", names)
+            self.assertIn("textures/T_FamMouth_STANDBY_A_TYPEA_01_A1.png", names)
+            self.assertIn("movies/T_EVENT_010_090.mp4", names)
+            self.assertIn("audio/VO_Fam_01.wav", names)
+            self.assertIn("texts/runtime_rules.json", names)
+            man = json.loads(zf.read("wolfmod.json").decode("utf-8"))
+            self.assertEqual(man["name"], "Miku Teal | Workshop 1.5.1")
+            self.assertEqual(man["author"], "TestAuthor")
+            self.assertEqual(man["movies"], ["T_EVENT_010_090.mp4"])
+            self.assertEqual(man["textures"][0]["file"], "T_FamMouth_STANDBY_A_TYPEA_01_A1.png")
+            self.assertEqual(man["textures"][0]["targetPattern"], "T_FamMouth_STANDBY_A_TYPEA_01_A1")
+            rules_doc = json.loads(zf.read("texts/runtime_rules.json").decode("utf-8"))
+            self.assertEqual(rules_doc["sourceType"], "runtime_rules")
+            self.assertTrue(any(r["replace"] == "Miku" for r in rules_doc["rules"]))
+
+        # 2. Outer NexusMods .zip wrapping 154/Miku-Teal-1.5.1.senkomod
+        outer_zip = archive({
+            "154/Miku-Wrapped-1.5.1.senkomod": senko_bytes,
+            "Description.txt": b"readme",
+        })
+        ok2, msg2 = self.api.import_wolfmod_base64("Miku_Nexus.zip", base64.b64encode(outer_zip).decode())
+        self.assertTrue(ok2, msg2)
+        self.assertTrue((self.root / "Miku-Wrapped-1.5.1.wolfmod").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

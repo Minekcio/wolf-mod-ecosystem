@@ -78,8 +78,9 @@ Build from a Git checkout or extract the complete GitHub source ZIP before runni
 
 ### Importing mods
 
-In the desktop Loader, choose **Import** or drag in a `.wolfmod` or `.zip`. WML supports:
+In the desktop Loader, choose **Import** or drag in a `.wolfmod`, `.senkomod`, or `.zip`. WML supports:
 - Native `.wolfmod` packages (or `.zip` archives containing a root `wolfmod.json`, a package inside a wrapper directory, or 1-100 bundled `.wolfmod` files).
+- **Senko Workshop `.senkomod` packages** (direct `.senkomod` files or `.zip` archives containing `.senkomod`): WML reads `manifest.json`, restores all original Unreal Engine asset filenames (`movies/`, `textures/`, `audio/`), applies optional `character_name` rules, and converts them into native `.wolfmod` packages automatically.
 - **Third-party mod `.zip` archives** (for example NexusMods downloads containing `.pak`/`.utoc`/`.ucas` files in `~mods`, loose `.mp4` clips, 2D `.png` textures, `.wav`/`.ogg`/`.mp3` audio, or `.locres` files): WML automatically generates a `wolfmod.json` manifest, converts them into portable `.wolfmod` packages inside your library, tracks them in profiles/conflicts, and removes them cleanly on 1-click **Restore Vanilla**.
 
 Import replaces packages with matching filenames only after full validation (including zip-slip and reserved-archive checks). The archive limits are 50,000 files, 8 GiB uncompressed per archive and 8 MiB per manifest.

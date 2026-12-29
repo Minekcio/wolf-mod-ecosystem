@@ -785,6 +785,230 @@ def _normalize_generic_movie_rel(raw_path: str) -> str:
     return _sanitize_filename_py(Path(norm).name, "clip.mp4")
 
 
+def _find_senko_manifest(archive: zipfile.ZipFile, members: list[zipfile.ZipInfo]) -> tuple[zipfile.ZipInfo, dict] | None:
+    """Detect a Senko Workshop .senkomod archive (manifest.json with format='senko.workshop')."""
+    for m in members:
+        if Path(m.filename).name.lower() == "manifest.json" and m.file_size <= 8 * 1024 * 1024:
+            try:
+                doc = json.loads(archive.read(m).decode("utf-8-sig"))
+                if isinstance(doc, dict) and str(doc.get("format") or "").strip().lower().startswith("senko.workshop"):
+                    return m, doc
+            except Exception:
+                continue
+    return None
+
+
+def _convert_senkomod_to_wolfmod(
+    archive: zipfile.ZipFile,
+    members: list[zipfile.ZipInfo],
+    temp: Path,
+    stem: str,
+    manifest_entry: zipfile.ZipInfo,
+    doc: dict,
+):
+    """Convert a Senko Workshop .senkomod archive into a native .wolfmod using its manifest.json asset map."""
+    prefix = manifest_entry.filename[:-len(Path(manifest_entry.filename).name)]
+    by_rel: dict[str, zipfile.ZipInfo] = {}
+    by_stem: dict[str, list[zipfile.ZipInfo]] = defaultdict(list)
+    cover_member: zipfile.ZipInfo | None = None
+
+    for m in members:
+        if prefix and not m.filename.startswith(prefix):
+            continue
+        rel = m.filename[len(prefix):] if prefix else m.filename
+        rel_low = rel.replace("\\", "/").lstrip("/").lower()
+        by_rel[rel_low] = m
+        base = Path(rel_low).name
+        by_stem[Path(base).stem].append(m)
+        if base in _COVER_IMAGE_NAMES and cover_member is None:
+            cover_member = m
+
+    items = doc.get("items")
+    if not isinstance(items, list) or not items:
+        raise ValueError(
+            _tr(
+                "Plik manifest.json w paczce .senkomod nie zawiera żadnych zasobów (pusta lista items).",
+                "The .senkomod manifest.json contains no assets (empty items list).",
+            )
+        )
+
+    movie_entries: list[tuple[zipfile.ZipInfo, str]] = []
+    seen_movies: set[str] = set()
+    texture_entries: list[tuple[zipfile.ZipInfo, str]] = []
+    seen_textures: set[str] = set()
+    audio_entries: list[tuple[zipfile.ZipInfo, str]] = []
+    seen_audio: set[str] = set()
+    text_entries: list[tuple[zipfile.ZipInfo, str, dict]] = []
+    seen_texts: set[str] = set()
+    missing_count = 0
+
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        key = str(item.get("key") or "").strip()
+        kind = str(item.get("kind") or "").strip().lower()
+        raw_name = str(item.get("name") or "").strip()
+        if not key or not raw_name:
+            continue
+        real_name = _sanitize_filename_py(Path(raw_name.replace("\\", "/")).name, "")
+        if not real_name:
+            continue
+        ext = Path(real_name).suffix.lower()
+
+        src_member = (
+            by_rel.get(f"media/{key.lower()}{ext}")
+            or by_rel.get(f"{key.lower()}{ext}")
+            or next((c for c in by_stem.get(key.lower(), []) if Path(c.filename).suffix.lower() == ext), None)
+            or (by_stem.get(key.lower(), [None])[0])
+        )
+        if src_member is None:
+            missing_count += 1
+            continue
+
+        if kind == "video" or ext == ".mp4":
+            if real_name.lower() not in seen_movies:
+                seen_movies.add(real_name.lower())
+                movie_entries.append((src_member, real_name))
+        elif kind == "image" or ext in (".png", ".jpg", ".jpeg", ".webp"):
+            if real_name.lower() not in seen_textures:
+                seen_textures.add(real_name.lower())
+                texture_entries.append((src_member, real_name))
+        elif kind in ("audio", "sound", "voice", "sfx", "bgm") or ext in (".wav", ".ogg", ".mp3"):
+            if real_name.lower() not in seen_audio:
+                seen_audio.add(real_name.lower())
+                audio_entries.append((src_member, real_name))
+        elif kind == "text" or ext == ".locres":
+            if real_name.lower() not in seen_texts:
+                seen_texts.add(real_name.lower())
+                text_entries.append((
+                    src_member,
+                    real_name,
+                    {
+                        "file": real_name,
+                        "virtualPath": raw_name.replace("\\", "/"),
+                        "culture": "",
+                        "sourceType": "locres" if ext == ".locres" else "text",
+                        "overrideCount": 0,
+                    },
+                ))
+
+    if not (movie_entries or texture_entries or audio_entries or text_entries):
+        raise ValueError(
+            _tr(
+                "Nie udało się dopasować żadnych plików z manifest.json w paczce .senkomod (brak plików w media/).",
+                "Could not match any files referenced by manifest.json inside the .senkomod archive (missing media/ files).",
+            )
+        )
+
+    char_name = str(doc.get("character_name") or "").strip()
+    runtime_rules_doc: dict | None = None
+    manifest_texts = [meta for _, _, meta in text_entries]
+    if char_name and len(char_name) <= 48 and char_name.lower() not in ("fam", "femme", "femme soule"):
+        rules_list = [
+            {"find": "Femme Soule", "replace": char_name, "caseSensitive": False, "wholeWord": True},
+            {"find": "Femme", "replace": char_name, "caseSensitive": False, "wholeWord": True},
+            {"find": "FAM", "replace": char_name.upper(), "caseSensitive": True, "wholeWord": True},
+        ]
+        runtime_rules_doc = {"sourceType": "runtime_rules", "rules": rules_list}
+        manifest_texts.append({
+            "file": "runtime_rules.json",
+            "virtualPath": "",
+            "culture": "",
+            "sourceType": "runtime_rules",
+            "overrideCount": len(rules_list),
+        })
+
+    summary_parts: list[str] = []
+    if movie_entries:
+        summary_parts.append(f"{len(movie_entries)} MP4")
+    if texture_entries:
+        summary_parts.append(f"{len(texture_entries)} 2D")
+    if audio_entries:
+        summary_parts.append(f"{len(audio_entries)} audio")
+    if char_name:
+        summary_parts.append(f"name: {char_name}")
+
+    title = str(doc.get("title") or "").strip() or (re.sub(r"[_\s]+", " ", stem).strip() or stem)
+    author = str(doc.get("author") or "").strip() or "Senko Workshop"
+    manifest = {
+        "formatVersion": "1.0",
+        "id": _slugify_mod_id(stem),
+        "name": title,
+        "version": _infer_version_from_stem(stem),
+        "author": author,
+        "description": _tr(
+            f"Przekonwertowano z formatu Senko Workshop (.senkomod: {', '.join(summary_parts)}) przez Wolf Mod Loader.",
+            f"Converted from Senko Workshop format (.senkomod: {', '.join(summary_parts)}) by Wolf Mod Loader.",
+        ),
+        "gameEdition": "both",
+        "createdAt": str(doc.get("created") or datetime.now(timezone.utc).isoformat()),
+        "buildSig": BUILD_SIG,
+        "hasCover": cover_member is not None,
+        "gameMode": "always",
+        "hideFlipbooks": True,
+        "movies": [rel for _, rel in movie_entries],
+        "textures": [
+            {
+                "slotKey": "bar" if fname.lower() == "bar.png" else ("game" if fname.lower() == "game.png" else Path(fname).stem),
+                "file": fname,
+                "targetPattern": "bar" if fname.lower() == "bar.png" else ("game" if fname.lower() == "game.png" else Path(fname).stem),
+                "componentType": "MaterialInstanceDynamic",
+                "paramName": "Texture",
+            }
+            for _, fname in texture_entries
+        ],
+        "audio": [
+            {
+                "file": fname,
+                "kind": "voice_sfx",
+                "targetKey": Path(fname).stem,
+                "label": Path(fname).stem,
+            }
+            for _, fname in audio_entries
+        ],
+        "texts": manifest_texts,
+        "paks": [],
+    }
+
+    pending = temp / (secrets.token_hex(12) + ".tmp")
+    with zipfile.ZipFile(pending, "x") as out:
+        out.writestr(
+            "wolfmod.json",
+            json.dumps(manifest, indent=2, ensure_ascii=False).encode("utf-8"),
+            compress_type=zipfile.ZIP_DEFLATED,
+        )
+        if cover_member is not None:
+            cov_ext = Path(cover_member.filename).suffix.lower()
+            cov_name = "cover.jpg" if cov_ext in (".jpg", ".jpeg") else "cover.png"
+            with archive.open(cover_member) as r, out.open(cov_name, "w") as w:
+                shutil.copyfileobj(r, w)
+        for m, rel in movie_entries:
+            with archive.open(m) as r, out.open(f"movies/{rel}", "w") as w:
+                shutil.copyfileobj(r, w)
+        for m, fname in texture_entries:
+            with archive.open(m) as r, out.open(f"textures/{fname}", "w") as w:
+                shutil.copyfileobj(r, w)
+        for m, fname in audio_entries:
+            zi = zipfile.ZipInfo(f"audio/{fname}")
+            zi.compress_type = zipfile.ZIP_DEFLATED if fname.lower().endswith(".wav") else zipfile.ZIP_STORED
+            with archive.open(m) as r, out.open(zi, "w") as w:
+                shutil.copyfileobj(r, w)
+        for m, rel_t, _ in text_entries:
+            zi = zipfile.ZipInfo(f"texts/{rel_t}")
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            with archive.open(m) as r, out.open(zi, "w") as w:
+                shutil.copyfileobj(r, w)
+        if runtime_rules_doc is not None:
+            out.writestr(
+                "texts/runtime_rules.json",
+                json.dumps(runtime_rules_doc, indent=2, ensure_ascii=False).encode("utf-8"),
+                compress_type=zipfile.ZIP_DEFLATED,
+            )
+    with zipfile.ZipFile(pending) as check:
+        _read_manifest(check, stem)
+    return pending, stem + ".wolfmod"
+
+
 def _convert_generic_zip_to_wolfmod(archive: zipfile.ZipFile, members: list[zipfile.ZipInfo], temp: Path, stem: str):
     """Auto-convert third-party mod ZIPs (.pak/.utoc/.ucas, .mp4, 2D PNG, audio, .locres) into a valid .wolfmod."""
     lower_names = {Path(m.filename).name.lower() for m in members}
@@ -1018,20 +1242,27 @@ def _prepare_packages(src, temp, filename, nested=True):
                 raise ValueError(_tr('Nieprawidłowa ścieżka ZIP: ', 'Invalid ZIP path: ') + name)
             seen.add(name.casefold())
         manifests = [m.filename for m in members if Path(m.filename).name.lower() == "wolfmod.json"]
-        if not manifests and nested:
-            packages = [m for m in members if m.filename.lower().endswith(".wolfmod")]
-            if packages:
-                if len(packages) > 100:
-                    raise ValueError(_tr('Limit: maksymalnie 100 plików .wolfmod w jednym archiwum', 'Limit: at most 100 .wolfmod files per archive'))
-                for m in packages:
-                    inner = temp / (secrets.token_hex(12) + ".zip")
-                    with archive.open(m) as r, inner.open("xb") as w:
-                        shutil.copyfileobj(r, w)
-                    yield from _prepare_packages(inner, temp, Path(m.filename).name, False)
+        if not manifests:
+            senko_hit = _find_senko_manifest(archive, members)
+            if senko_hit is not None:
+                senko_entry, senko_doc = senko_hit
+                pending, out_name = _convert_senkomod_to_wolfmod(archive, members, temp, stem, senko_entry, senko_doc)
+                yield pending, out_name, "senkomod"
                 return
-            pending, out_name = _convert_generic_zip_to_wolfmod(archive, members, temp, stem)
-            yield pending, out_name, True
-            return
+            if nested:
+                packages = [m for m in members if m.filename.lower().endswith((".wolfmod", ".senkomod"))]
+                if packages:
+                    if len(packages) > 100:
+                        raise ValueError(_tr('Limit: maksymalnie 100 paczek .wolfmod / .senkomod w jednym archiwum', 'Limit: at most 100 .wolfmod / .senkomod files per archive'))
+                    for m in packages:
+                        inner = temp / (secrets.token_hex(12) + ".zip")
+                        with archive.open(m) as r, inner.open("xb") as w:
+                            shutil.copyfileobj(r, w)
+                        yield from _prepare_packages(inner, temp, Path(m.filename).name, False)
+                    return
+                pending, out_name = _convert_generic_zip_to_wolfmod(archive, members, temp, stem)
+                yield pending, out_name, "zip"
+                return
         if len(manifests) != 1:
             raise ValueError(_tr('Wymagany jeden plik wolfmod.json', 'Expected one wolfmod.json'))
         name = manifests[0]
@@ -1053,7 +1284,7 @@ def _prepare_packages(src, temp, filename, nested=True):
                             shutil.copyfileobj(r, w)
             with zipfile.ZipFile(pending) as check:
                 _read_manifest(check, stem)
-        yield pending, stem + ".wolfmod", False
+        yield pending, stem + ".wolfmod", ""
 
 
 class WolfLoaderApi:
@@ -1987,7 +2218,7 @@ class WolfLoaderApi:
         res = self._window.create_file_dialog(
             _dialog_enum("OPEN"),
             allow_multiple=True,
-            file_types=("WolfMod Packages (*.wolfmod;*.zip)", self._tr('Wszystkie pliki (*.*)', 'All files (*.*)')),
+            file_types=("Mod Packages (*.wolfmod;*.zip;*.senkomod)", self._tr('Wszystkie pliki (*.*)', 'All files (*.*)')),
         )
         if not res:
             return self._build_state_payload(True, "")
@@ -1996,25 +2227,33 @@ class WolfLoaderApi:
 
     def _import_packages(self, sources):
         try:
-            converted_count = 0
+            converted_zip = 0
+            converted_senko = 0
             with tempfile.TemporaryDirectory(dir=self.library_dir) as tmp:
                 prepared = {}
                 for src, filename in sources:
-                    for pending, name, was_converted in _prepare_packages(src, Path(tmp), filename):
+                    for pending, name, conv_kind in _prepare_packages(src, Path(tmp), filename):
                         if name.casefold() in prepared:
                             raise ValueError(self._tr(f"Powtórzona nazwa: {name}", f"Duplicate name: {name}"))
                         prepared[name.casefold()] = (pending, name)
-                        if was_converted:
-                            converted_count += 1
+                        if conv_kind == "senkomod":
+                            converted_senko += 1
+                        elif conv_kind:
+                            converted_zip += 1
                 for pending, name in prepared.values():
                     pending.replace(self.library_dir / name)
                     self._pkg_cache.pop(name.lower(), None)
             count = len(prepared)
-            if converted_count > 0:
+            if converted_zip > 0:
                 return self._build_state_payload(True, self._tr(
-                    "Zaimportowano paczki: {} (automatycznie przekonwertowano {} z obcego .zip → .wolfmod). Uwaga: paczki z niezweryfikowanych archiwów .zip mogą powodować błędy w grze — w razie problemów przebuduj moda w Wolf Mod Studio do czystego formatu .wolfmod.",
-                    "Imported packages: {} (auto-converted {} from third-party .zip -> .wolfmod). Warning: auto-converted generic .zip packages are unverified and may cause issues in-game — if problems occur, rebuild the mod into a native .wolfmod package in Wolf Mod Studio.",
-                ).format(count, converted_count))
+                    "Zaimportowano paczki: {} (automatycznie przekonwertowano {} z obcego .zip -> .wolfmod). Uwaga: paczki z niezweryfikowanych archiwów .zip mogą powodować błędy w grze, w razie problemów przebuduj moda w Wolf Mod Studio do czystego formatu .wolfmod.",
+                    "Imported packages: {} (auto-converted {} from third-party .zip -> .wolfmod). Warning: auto-converted generic .zip packages are unverified and may cause issues in-game. If problems occur, rebuild the mod into a native .wolfmod package in Wolf Mod Studio.",
+                ).format(count, converted_zip))
+            if converted_senko > 0:
+                return self._build_state_payload(True, self._tr(
+                    "Zaimportowano paczki: {} (przekonwertowano {} z Senko Workshop .senkomod -> .wolfmod z pełnym mapowaniem nazw zasobów).",
+                    "Imported packages: {} (converted {} from Senko Workshop .senkomod -> .wolfmod with full asset name mapping).",
+                ).format(count, converted_senko))
             return self._build_state_payload(True, self._tr(
                 f"Zaimportowano paczki: {count}.", f"Imported packages: {count}."))
         except zipfile.BadZipFile:
@@ -3469,8 +3708,8 @@ def _show_error_box(title: str, text: str):
 _OFFICIAL_INTEGRITY_HASHES = {
     "WolfMedia.py": "a9df1d2eafcf3aa745a585c88297ccb3299f84df2ecd45cee0101c7e03e7b15e",
     "WolfRuntime_main.lua": "d9a561ab808053fa2fff0c242700a0c7734bdb70be65747ac68f8071c247cfbb",
-    "ui_dist/index.html": "75a984918030b3357a5225a64b5e193a6a2907b1b162d011beb51a3b722553c3",
-    "ui_dist/assets/index-DgttNs1X.js": "a038c935cf33c8ae9771bf142f797747a1cd68acb9fea4f5c579d64195b51941",
+    "ui_dist/index.html": "3eb40a7383cd626257aa02182c3e39c0fa63d2f465b59d3c7c2a146a379998ca",
+    "ui_dist/assets/index-CTv5W0Qs.js": "526a013ffa204718144e78bc05a16d11b2088b999de5ef1b7e32d8a9ba7ce62d",
     "ui_dist/assets/index-yKhu_zo8.css": "de0491b6851f2e4394b1372180564fef93a7a116dfa3938b0b0b5066a39c6abf",
 }
 
