@@ -249,7 +249,7 @@ if not "%NUITKA_CC%"=="" (
     echo [Nuitka] Brak MSVC ^(Visual Studio Build Tools^) - uzywam MinGW64. Dla najlepszego wyniku VirusTotal mozesz doinstalowac Visual Studio Build Tools ^(C++^).
 )
 
-set "NUITKA_SLIM=--nofollow-import-to=pydoc --nofollow-import-to=doctest --nofollow-import-to=pdb --nofollow-import-to=test --nofollow-import-to=xmlrpc --nofollow-import-to=ftplib --nofollow-import-to=smtplib --nofollow-import-to=imaplib --nofollow-import-to=poplib --nofollow-import-to=telnetlib"
+set "NUITKA_SLIM=--lto=no --nofollow-import-to=pydoc --nofollow-import-to=doctest --nofollow-import-to=pdb --nofollow-import-to=test --nofollow-import-to=unittest --nofollow-import-to=tkinter --nofollow-import-to=idlelib --nofollow-import-to=lib2to3 --nofollow-import-to=ensurepip --nofollow-import-to=venv --nofollow-import-to=sqlite3 --nofollow-import-to=xmlrpc --nofollow-import-to=ftplib --nofollow-import-to=smtplib --nofollow-import-to=imaplib --nofollow-import-to=poplib --nofollow-import-to=telnetlib"
 
 echo.
 echo %MSG_NUITKA_BUILD%

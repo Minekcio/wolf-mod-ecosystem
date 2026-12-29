@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-WolfLoader.py — Wolf Mod Loader thin desktop launcher (PyWebView / Edge WebView2)
-Copyright (c) 2026 Minekcio — Wolf Mod Ecosystem
+WolfLoader.py - Wolf Mod Loader thin desktop launcher (PyWebView / Edge WebView2)
+Copyright (c) 2026 Minekcio - Wolf Mod Ecosystem
 """
 
 import base64
@@ -178,6 +178,18 @@ def _verify_loader_integrity(core_path: Path) -> dict:
     }
 
 
+def _load_python_module(module_name: str, module_path: Path, integrity_result: dict | None = None):
+    spec = importlib.util.spec_from_file_location(module_name, str(module_path))
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    if integrity_result is not None:
+        mod._LAUNCHER_INTEGRITY_RESULT = integrity_result
+        sys.modules[module_name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def _run_wolfmedia_worker() -> None:
     job = Path(sys.argv[2]).resolve()
     if len(sys.argv) >= 4:
@@ -187,11 +199,9 @@ def _run_wolfmedia_worker() -> None:
         wpy = exe_dir / "Data" / "WolfMedia.py"
         if not wpy.is_file():
             wpy = exe_dir / "WolfMedia.py"
-    spec = importlib.util.spec_from_file_location("WolfMedia", str(wpy))
-    if spec is None or spec.loader is None:
+    mod = _load_python_module("WolfMedia", wpy)
+    if mod is None:
         raise RuntimeError(f"Failed to load WolfMedia worker: {wpy}")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
     mod.main(job)
 
 
@@ -209,19 +219,14 @@ def main() -> None:
         sys.exit(1)
 
     integrity_result = _verify_loader_integrity(core_path)
-
-    spec = importlib.util.spec_from_file_location("wolf_loader_core", str(core_path))
-    if spec is None or spec.loader is None:
+    module = _load_python_module("wolf_loader_core", core_path, integrity_result)
+    if module is None:
         _show_fatal_error(
             "Wolf Mod Loader Load Error",
             f"Failed to load module:\n{core_path}",
         )
         sys.exit(1)
 
-    module = importlib.util.module_from_spec(spec)
-    module._LAUNCHER_INTEGRITY_RESULT = integrity_result
-    sys.modules["wolf_loader_core"] = module
-    spec.loader.exec_module(module)
     module.main()
 
 

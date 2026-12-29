@@ -60,9 +60,9 @@ Both apps start in **English** by default and include a 1-click **EN / PL** lang
 3. Run `WolfLoader.exe` or `WolfStudio.exe` - no Python installation required.
    - *First launch note: Windows SmartScreen may show an "Unknown publisher" prompt because this is an indie open-source build without a paid code-signing certificate. Click **More info -> Run anyway**.*
 
-**VirusTotal Scans (v1.0.2 - 0 detections):**
-- **WolfStudio.exe (`0 / 69`):** [VirusTotal EXE Report](https://www.virustotal.com/gui/file/14f3ea87aaaee1e24b47f694bf2c74ac3e46ba7c09b60ff6cdfa7394fb0d997c) · **Release ZIP (`0 / 61`):** [VirusTotal ZIP Report](https://www.virustotal.com/gui/file/c49bc4487418042810e0d77dac78614a23931c2ae1267b159f9c873421a54174)
-- **WolfLoader.exe (`0 / 70`):** [VirusTotal EXE Report](https://www.virustotal.com/gui/file/33bdc31c50e7cf18c2d0ec9884a35838809a8d1e3e039129dfb8ced9a0c074c8) · **Release ZIP (`0 / 61`):** [VirusTotal ZIP Report](https://www.virustotal.com/gui/file/9730f4cc50e885f5715e0c2844a202c904ddb5c379819266cd58898980c4b9a5)
+**VirusTotal Scans (v1.0.3 - 0 detections):**
+- **WolfStudio.exe (`0 / 67`):** [VirusTotal EXE Report](https://www.virustotal.com/gui/file/cc797a67f001396faa946fb107f0823e7b92d8d5bbdefde85fa270873486330d) · **Release ZIP (`0 / 66`):** [VirusTotal ZIP Report](https://www.virustotal.com/gui/file/0226ac81b89187bb9dbba756fdba92868746c0b84ef3a146fa53c9296fce2f68)
+- **WolfLoader.exe (`0 / 68`):** [VirusTotal EXE Report](https://www.virustotal.com/gui/file/a9eda7fa527d9ee96f76cc83234eb6c87a1db2fdf233c3da6cb4d02597335308) · **Release ZIP (`0 / 64`):** [VirusTotal ZIP Report](https://www.virustotal.com/gui/file/54a13679a30338acea611af4bcd5c408383aecb93b67a41f6c758eeff021f25c)
 
 ### Option 2: Build From Source (For Transparency / Advanced Users)
 If you prefer to inspect the code and compile the executables yourself:
