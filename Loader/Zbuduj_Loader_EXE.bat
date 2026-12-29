@@ -253,7 +253,7 @@ set "NUITKA_SLIM=--nofollow-import-to=pydoc --nofollow-import-to=doctest --nofol
 
 echo.
 echo %MSG_NUITKA_BUILD%
-"%BUILD_PY%" -m nuitka --standalone %NUITKA_CC% --windows-console-mode=disable --assume-yes-for-downloads %NUITKA_SLIM% --include-data-dir=ui_dist=Data/ui_dist --include-data-file=wolf_loader_core.py=Data/wolf_loader_core.py --include-data-file=WolfMedia.py=Data/WolfMedia.py %NUITKA_ICON% --company-name="Minekcio" --product-name="Wolf Mod Loader" --file-description="Wolf Mod Loader - Mod Manager & Game Launcher" --copyright="Copyright 2026 Minekcio" --file-version=1.0.1.0 --product-version=1.0.1.0 --output-filename=WolfLoader.exe WolfLoader.py
+"%BUILD_PY%" -m nuitka --standalone %NUITKA_CC% --windows-console-mode=disable --assume-yes-for-downloads %NUITKA_SLIM% --include-data-dir=ui_dist=Data/ui_dist --include-data-file=wolf_loader_core.py=Data/wolf_loader_core.py --include-data-file=WolfMedia.py=Data/WolfMedia.py %NUITKA_ICON% --company-name="Minekcio" --product-name="Wolf Mod Loader" --file-description="Wolf Mod Loader - Mod Manager & Game Launcher" --copyright="Copyright 2026 Minekcio" --file-version=1.0.3.0 --product-version=1.0.3.0 --output-filename=WolfLoader.exe WolfLoader.py
 if errorlevel 1 (
     echo %MSG_NUITKA_ERR%
     echo %MSG_NUITKA_RETRY%
